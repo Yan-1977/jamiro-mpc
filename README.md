@@ -108,6 +108,10 @@ A French README is in `plugins/Jamiro/README.md`.
 
 ## Changes
 
+- **1.3.2**: the bipolar knobs (-64..+63: O1/O2/O3 LFO1, MW Vibrato, Chorus Fdbk, PW, Pan, EQ...)
+  show 0 at the centre instead of -1, and the sound is no longer half a step off there. All
+  0..127 and bipolar settings now move in whole steps, like the X-Station. Saved projects keep
+  their values.
 - **1.3.1**: voice modes and a new FX MENU page. In Mono and Mono AG, a note played while the
   previous key is still held now re-triggers the envelopes or not according to the program, as on
   the X-Station (program byte 80: bit 0 amp envelope, bit 1 mod envelope; measured identical in

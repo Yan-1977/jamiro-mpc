@@ -158,8 +158,12 @@ public:
     Jamiro() : mpc::Plugin(makeInfo())
     {
         using mpc::floatParam; using mpc::intParam; using mpc::boolParam; using mpc::choiceParam;
-        auto u7  = [](const char* id, const char* name, float def) { return floatParam(id, name, 0.0f, 127.0f, def, "", 0); };
-        auto bip = [](const char* id, const char* name, float def) { return floatParam(id, name, -64.0f, 63.0f, def, "", 0); };
+        // Whole steps, like the hardware's 0..127 and -64..+63 values. Since 1.3.2 the bipolar knobs
+        // run -64..+64 so that the middle of the knob is exactly 0: with -64..+63 the centre was
+        // -0.5 and the MPC showed "-1" (and the sound was half a step off). Saved projects keep
+        // their values (the state stores plain values).
+        auto u7  = [](const char* id, const char* name, float def) { return intParam(id, name, 0, 127, (int)def); };
+        auto bip = [](const char* id, const char* name, float def) { return intParam(id, name, -64, 64, (int)def); };
 
         addParam(floatParam("vol", "Volume", -40.0f, 6.0f, -6.0f, "dB", 1));
         addParam(floatParam("mixlvl", "Mix Level", 0.0f, 30.0f, 0.0f, "dB", 0));

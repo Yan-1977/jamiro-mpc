@@ -187,6 +187,10 @@ HIIR de Laurent de Soras (licence WTFPL) ; les coefficients ont été calculés 
   - Nouvelle page FX MENU (appuyer deux fois sur la touche FX) : Comp Gain, Comp Thresh,
     Comp Ratio, Dist Comp, EQ Bass / Mid / Treble, Out Level, Amp Retrig, Mod Retrig.
     Les autres pages ne changent pas.
+- 1.3.2 : les boutons ± (-64..+63 : O1/O2/O3 LFO1, MW Vibrato, Chorus Fdbk, PW, Pan, EQ...)
+  affichent 0 au milieu au lieu de -1, et le son n'est plus décalé d'un demi-cran à cette
+  position. Tous les réglages 0..127 et ± avancent par crans entiers, comme la X-Station.
+  Les projets enregistrés gardent leurs valeurs.
 - Mêmes paramètres qu'en 1.0 : banques et projets se rechargent à l'identique.
 - CPU : un peu plus quand Overdrive ou Distortion sont au-dessus de 0 (rien de changé à 0).
 
