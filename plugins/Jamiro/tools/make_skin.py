@@ -26,7 +26,7 @@ COLOUR = "ff5848ad"
 ROW_Y = (45, 196, 346, 497)   # top of each control row in the generated 4 x 4 grid
 # Short captions that fit inside the segment buttons (the full names stay in the value text).
 # Pages shown as a second page of another function key: {page: parent page}.
-SUB_PAGES = {"LFO MENU": "LFO/ARP"}
+SUB_PAGES = {"LFO MENU": "LFO/ARP", "FX MENU": "FX"}
 
 SHORT_CAPTIONS = {
     "Filter Type": ["LP", "BP", "HP"],
@@ -41,6 +41,8 @@ SHORT_CAPTIONS = {
     "LFO2 Unipol": ["OFF", "ON"],
     "LFO2 OneShot": ["OFF", "ON"],
     "LFO2 Common": ["OFF", "ON"],
+    "Amp Retrig": ["AUTO", "OFF", "ON"],
+    "Mod Retrig": ["AUTO", "OFF", "ON"],
 }
 
 

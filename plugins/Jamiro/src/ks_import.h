@@ -129,7 +129,10 @@ inline void convertBlock(const uint8_t* x, const uint8_t* ext, float* v)
     put(kArpOct, (float)((x[88] & 3) + 1)); put(kArpRate, (float)clampv((int)x[85], 0, 15));
     put(kArpGate, x[86]); put(kArpLatch, (float)((x[88] >> 4) & 1));
     put(kArpTempo, (float)clampv((int)x[84] + 64, 64, 191));
-    put(kDist, x[97]); put(kEqLevel, clampv(b(92), -64.0f, 63.0f)); put(kEqFreq, x[93]);
+    put(kDist, x[97]); put(kEqFreq, x[93]);
+    // The K-Station EQ bytes do nothing on the X-Station (measured: flat at every setting);
+    // the X-Station uses its own 3-band EQ (extension bytes, below) instead.
+    put(kEqLevel, ext ? 0.0f : clampv(b(92), -64.0f, 63.0f));
     put(kChSend, x[110]); put(kChType, (float)((x[121] >> 3) & 1)); put(kChRate, x[112]); put(kChDepth, x[115]); put(kChFb, b(114));
     put(kDlSend, x[100]); put(kDlTime, x[102]); put(kDlSync, (float)clampv((int)x[103], 0, 19)); put(kDlFb, x[104]); put(kDlWidth, x[105]);
     put(kRvSend, x[107]); put(kRvType, (float)clampv(x[121] & 7, 0, 5)); put(kRvDecay, x[109]);
@@ -143,6 +146,21 @@ inline void convertBlock(const uint8_t* x, const uint8_t* ext, float* v)
         put(kFiltVel, clampv((float)ext[17] - 64.0f, -64.0f, 63.0f));
         put(kL1Uni, (float)(ext[5] & 1)); put(kL2Uni, (float)(ext[6] & 1));
         put(kL1Phase, (float)clampv((int)ext[7], 0, 127)); put(kL2Phase, (float)clampv((int)ext[8], 0, 127));
+    }
+    put(kDistComp, (float)clampv((int)x[99], 0, 127));
+    // legato envelope trigger (packed byte 80): bit 0 amp envelope, bit 1 mod envelope (1 = Off, 2 = On)
+    put(kAmpRetrig, (x[80] & 1) ? 2.0f : 1.0f);
+    put(kModRetrig, (x[80] & 2) ? 2.0f : 1.0f);
+    if (ext)
+    {
+        // X-Station effects stage (measured on the hardware, 2026-11-30)
+        put(kCompGain, (float)clampv((int)ext[86], 0, 127));
+        put(kCompThresh, (float)clampv((int)ext[92], 0, 127));
+        put(kCompRatio, (float)clampv((int)ext[87], 0, 127));
+        put(kOutLevel, (float)clampv((int)ext[82] - 64, -12, 12));
+        put(kEqBass, clampv((float)ext[83] - 64.0f, -64.0f, 63.0f));
+        put(kEqMid, clampv((float)ext[85] - 64.0f, -64.0f, 63.0f));
+        put(kEqTreble, clampv((float)ext[84] - 64.0f, -64.0f, 63.0f));
     }
     put(kVolume, clampv(-6.0f + trimFor(x), -40.0f, 6.0f));
 }

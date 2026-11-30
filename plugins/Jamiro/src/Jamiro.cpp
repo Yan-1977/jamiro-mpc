@@ -31,6 +31,7 @@
 #include "dsp/midi_cc.h"
 #include "dsp/noise.h"
 #include "dsp/smoother.h"
+#include "dsp/biquad.h"
 
 #include "jamiro_dsp.h"
 #include "jamiro_oversample.h"
@@ -104,11 +105,31 @@ enum Param
     kL2Phase,
     kL1Velo,      // velocity -> LFO1 amount (-64..63)
     kL2Velo,
+    // 1.2.1: the X-Station's own effects stage, measured on the hardware (2026-11-30)
+    kCompGain,    // compressor gain before the distortion (X-Station extension byte 86), 0..127
+    kDistComp,    // distortion level compensation (program byte 99), 0..127
+    kOutLevel,    // effects output level, dB (extension byte 82, 64 = 0 dB, 1 dB per step)
+    kEqBass,      // 3-band EQ (extension bytes 83 / 85 / 84), -64..63
+    kEqMid,
+    kEqTreble,
+    kCompThresh,  // compressor threshold (extension byte 92), 127 = off
+    kCompRatio,   // compressor ratio byte (extension byte 87)
+    // 1.3.1: legato envelope trigger in Mono / Mono AG (program byte 80, bit 0 = amp, bit 1 = mod)
+    kAmpRetrig,   // Auto (Mono yes, Mono AG no: the behaviour before 1.3.1) / Off / On
+    kModRetrig,
 
     kNumParams
 };
 
 constexpr int kOscStride = kO2Wave - kO1Wave;
+// Filter calibration against the X-Station (white-noise tests): 24 dB resonance depth and the
+// pass-band loss of Q Normalise at full setting (dB), see updateVoice().
+constexpr float kReso24A1 = 1.75f, kReso24A2 = 1.35f, kReso24Curve = 3.4f;
+constexpr float kQNormDb = 14.8f;
+// Distortion: signal level of one voice at full level (= kVoiceGain), the saturator's unit.
+constexpr float kDistRef = 0.28f;
+// Compressor reference: RMS of one full-level saw voice at the effects input (0.28 x 0.577), dB.
+constexpr float kCompRefDb = -12.5f;   // fitted: puts the 3:1 curve on the hardware measurements
 // Two-state settings shown as OFF / ON boxes on the screen (same 0 / 1 values as a switch).
 inline std::vector<std::string> offOn() { return {"OFF", "ON"}; }
 
@@ -262,6 +283,16 @@ public:
         addParam(u7("l2phase", "LFO2 Phase", 0.0f));
         addParam(bip("l1velo", "LFO1 Velo", 0.0f));
         addParam(bip("l2velo", "LFO2 Velo", 0.0f));
+        addParam(u7("compgain", "Comp Gain", 0.0f));
+        addParam(u7("distcomp", "Dist Comp", 100.0f));
+        addParam(intParam("outlvl", "Out Level", -12, 12, 0, "dB"));
+        addParam(bip("eqbass", "EQ Bass", 0.0f));
+        addParam(bip("eqmid", "EQ Mid", 0.0f));
+        addParam(bip("eqtreb", "EQ Treble", 0.0f));
+        addParam(u7("compthr", "Comp Thresh", 127.0f));
+        addParam(u7("compratio", "Comp Ratio", 44.0f));
+        addParam(choiceParam("ampretrig", "Amp Retrig", {"Auto", "Off", "On"}, 0));
+        addParam(choiceParam("modretrig", "Mod Retrig", {"Auto", "Off", "On"}, 0));
 
         if (numParams() != kNumParams) mpc::log("Jamiro: parameter count mismatch (%d vs %d)", numParams(), (int)kNumParams);
 
@@ -276,21 +307,21 @@ public:
             addProgram(name, std::move(v));
         };
         program("Init Program", {});
-        program("Jamiro Saw Lead", {{kVoiceMode, 1}, {kUnison, 3}, {kUniDetune, 30}, {kPorta, 40},
+        program("Jamiro Saw Lead", {{kVoiceMode, 1}, {kUnison, 3}, {kUniDetune, 30}, {kPorta, 58},   /* 58 = the 1.3.0 glide of 40 */
                                     {kO2Lvl, 100}, {kO2Cent, 9}, {kCutoff, 88}, {kReso, 30}, {kFEnv, 20}, {kMDec, 60},
                                     {kARel, 50}, {kChSend, 40}, {kDlSend, 30}, {kDlSync, 9}, {kVolume, -1}});
         program("Jamiro Sub Bass", {{kVoiceMode, 0}, {kO1Wave, kPulse}, {kO2Wave, kSine}, {kO2Oct, -1}, {kO2Lvl, 110},
                                     {kCutoff, 50}, {kReso, 25}, {kFEnv, 30}, {kMDec, 45}, {kADec, 70}, {kASus, 110}, {kARel, 20}, {kVolume, 0}});
         program("Jamiro Warm Pad", {{kUnison, 2}, {kUniDetune, 35}, {kO1Pw, 40}, {kO1PwLfo, 20}, {kO2Lvl, 90}, {kO2Oct, 1}, {kO2Cent, -7},
                                     {kCutoff, 70}, {kFEnv, 12}, {kMAtk, 80}, {kMDec, 100}, {kMSus, 60},
-                                    {kAAtk, 75}, {kADec, 90}, {kARel, 95}, {kL2Speed, 40}, {kChSend, 70}, {kRvSend, 60}, {kRvDecay, 90}, {kVolume, -3}});
+                                    {kAAtk, 75}, {kADec, 90}, {kARel, 95}, {kL2Speed, 40}, {kChSend, 70}, {kRvSend, 60}, {kRvDecay, 90}, {kVolume, -6}});
         program("Jamiro Funk Clav", {{kO1Wave, kFirstTable + 7}, {kCutoff, 62}, {kReso, 55}, {kFEnv, 34}, {kMDec, 40}, {kMVel, 30},
                                      {kADec, 72}, {kASus, 0}, {kARel, 25}, {kAVel, 40}, {kDist, 20}, {kVolume, 2}});
         program("Jamiro Arp Pulse", {{kO1Wave, kPulse}, {kO1PwLfo, 30}, {kCutoff, 60}, {kReso, 70}, {kFEnv, 28}, {kMDec, 50},
                                      {kADec, 60}, {kASus, 0}, {kARel, 30}, {kArpOn, 1}, {kArpMode, 2}, {kArpOct, 2},
                                      {kDlSend, 45}, {kDlSync, 9}, {kDlFb, 55}, {kVolume, 2}});
         program("Jamiro FM Bell", {{kO2Wave, kSine}, {kO3Wave, kSine}, {kO1Lvl, 0}, {kO3Lvl, 120}, {kO2Oct, 1}, {kO2Semi, 7},
-                                   {kFmLvl, 30}, {kFmEnv, 40}, {kFmDec, 85}, {kADec, 105}, {kASus, 0}, {kARel, 90}, {kRvSend, 50}, {kVolume, -2}});
+                                   {kFmLvl, 30}, {kFmEnv, 40}, {kFmDec, 85}, {kADec, 105}, {kASus, 0}, {kARel, 90}, {kRvSend, 50}, {kVolume, -5}});
         for (ksimport::ImportedProgram& p : ksimport::importAll(defaults))
             addProgram(p.name.c_str(), std::move(p.values));
 
@@ -306,7 +337,6 @@ public:
         {
             v.amp.setSampleRate(sampleRate); v.mod.setSampleRate(sampleRate);
             v.f1.setSampleRate(sampleRate);  v.f2.setSampleRate(sampleRate);
-        distToneL_.setSampleRate(sampleRate); distToneR_.setSampleRate(sampleRate);
         }
         controllers_.prepare(sampleRate, 10.0f);
         chorus_.prepare(sampleRate);
@@ -330,10 +360,12 @@ public:
         monoCount_ = 0; lastNote_ = -1;
         arpClear(); arpHeldCount_ = 0; arpKeysDown_ = 0;
         controllers_.reset();
+        eqBass_.reset(); eqMid_.reset(); eqTreble_.reset();
+        compEnv_ = std::pow(10.0f, kCompRefDb / 10.0f); compG_ = 1.0f;
+        compAtt_ = 1.0f - std::exp(-1.0f / (0.01f * sr_));
+        compRel_ = 1.0f - std::exp(-1.0f / (0.15f * sr_));
         eq_.reset(); eqR_.reset(); chorus_.reset(); delay_.reset(); reverb_.reset(); limiter_.reset();
-        distIn_ = distOut_ = 0.0f; distGain_ = 1.0f;
         distOsL_.reset(); distOsR_.reset(); distActive_ = false;
-        distToneL_.reset(); distToneR_.reset();
         dcXL_ = dcYL_ = dcXR_ = dcYR_ = 0.0f;
         panPhase_ = 0.0f; globalLfoPhase_[0] = globalLfoPhase_[1] = 0.0f;
         volume_.snap(dbToGain(get(kVolume)));
@@ -376,13 +408,11 @@ private:
         float lfoVal[2] = {0.0f, 0.0f}, lfoFade[2] = {1.0f, 1.0f}, lfoVel[2] = {1.0f, 1.0f};
         Xorshift32 rng;
         // control-rate results
-        float pw[3] = {0.0f, 0.0f, 0.0f}, lvl[3] = {0.0f, 0.0f, 0.0f};
+        float pw[3] = {0.0f, 0.0f, 0.0f}, lvl[3] = {0.0f, 0.0f, 0.0f}, dc[3] = {0.0f, 0.0f, 0.0f};
         float fmIndex = 0.0f, ampVel = 1.0f, modVel = 1.0f, inGain = 1.0f, bpGain = 1.0f;
         float gL = 1.0f, gR = 1.0f;   // unison level compensation + stereo spread
         Oversampler4x odOs;                               // 4x oversampling for the overdrive
         float odG = 1.0f, odC = 1.0f, odW = 0.0f;         // smoothed drive, make-up gain, wet amount
-        float odIn = 0.0f, odOut = 0.0f;                  // overdrive level followers (power)
-        int odT = 0;                                      // samples since the overdrive started
         bool odActive = false, odFresh = false;          // fresh = note just started
     };
 
@@ -393,6 +423,7 @@ private:
         int l1wave = 1, l2wave = 1, arpMode = 0, arpOct = 1;
         bool sync = false, l1key = false, l2key = false, arpOn = false, arpLatch = false;
         float uniDetune = 0, drift = 0, portaCoef = 1.0f, bendRange = 2.0f;
+        int ampRetrig = 0, modRetrig = 0;
         float semi[3] = {0, 0, 0}, lfoSemis[3] = {0, 0, 0}, envSemis[3] = {0, 0, 0};
         float pwPos[3] = {0, 0, 0}, pwLfo[3] = {0, 0, 0}, pwEnv[3] = {0, 0, 0};
         float lvl[3] = {1, 0, 0}, noise = 0, ring = 0, fmLvl = 0, fmEnv = 0;
@@ -402,6 +433,8 @@ private:
         float mwVibSemis = 0, atVibSemis = 0, mwFiltOct = 0, mwFLfoOct = 0, atFiltOct = 0;
         float arpGate = 0.5f, bpm = 120.0f;
         int arpRate = 3;
+        float compGain = 1.0f, distMakeup = 1.0f, outGain = 1.0f; bool eq3 = false;
+        bool compSquash = false; float compOffsetDb = 0.0f;
         float mixGain = 1.0f, dist = 0.0f, pan = 0.0f, panDepth = 0.0f, panInc = 0.0f;
         float l1o1 = 0, l2o1 = 0, l2o2 = 0, ado3 = 0, fVelOct = 0;
         bool uni[2] = {false, false}, oneShot[2] = {false, false}, common[2] = {false, false};
@@ -423,10 +456,14 @@ private:
         if (porta <= 0.0f) s.portaCoef = 1.0f;
         else
         {
-            const float ms = 2.0f * std::exp2(porta / 127.0f * 11.0f);
+            // Glide time constant measured on the X-Station (an octave legato in Mono reaches the
+            // new note in ~25 ms at 40, 90 ms at 60, 320 ms at 80, ~1.7 s at 100): it doubles about
+            // every 9.5 steps. The 1.3.0 curve was 2.5-3.5x too slow in the middle of the range.
+            const float ms = 25.5f * std::exp2((porta - 60.0f) / 9.5f);
             s.portaCoef = 1.0f - std::exp(-(float)kCtrl / (ms * 0.001f * sr_));
         }
         s.bendRange = get(kBendRange);
+        s.ampRetrig = getInt(kAmpRetrig); s.modRetrig = getInt(kModRetrig);
         s.sync = getBool(kSync);
         for (int o = 0; o < 3; ++o)
         {
@@ -434,7 +471,7 @@ private:
             s.wave[o] = getInt(b + fWave);
             s.semi[o] = 12.0f * (float)getInt(b + fOct) + (float)getInt(b + fSemi) + get(b + fCent) * 0.01f;
             s.lfoSemis[o] = pitchDepthSemis(get(b + fLfo));
-            s.envSemis[o] = pitchDepthSemis(get(b + fEnv));
+            s.envSemis[o] = pitchDepthSemisEnv(get(b + fEnv));
             s.pwPos[o] = get(b + fPw) / 64.0f;
             s.pwLfo[o] = get(b + fPwLfo) / 64.0f;
             s.pwEnv[o] = get(b + fPwEnv) / 64.0f;
@@ -451,13 +488,13 @@ private:
         s.reso = get(kReso) / 127.0f;
         overdrive_.set(get(kDrive));
         odA_ = 1.0f - std::exp(-1.0f / (0.03f * sr_));
-        odL_ = 1.0f - std::exp(-1.0f / (0.12f * sr_));
-        odLf_ = 1.0f - std::exp(-1.0f / (0.015f * sr_));
-        odFastN_ = (int)(0.06f * sr_);
         s.qnorm = get(kQNorm) / 127.0f;
         s.keyTrack = get(kKeyTrack) / 127.0f;
         s.fEnvOct = get(kFEnv) / 64.0f * 8.0f;
-        s.fLfoOct = get(kFLfo) / 64.0f * 5.0f;
+        {   // filter LFO depth: measured on the X-Station, +-0.06 octave at 10, +-0.47 at 30, ~+-2 at 63
+            const float d = get(kFLfo);
+            s.fLfoOct = (d < 0.0f ? -0.466f : 0.466f) * (d / 30.0f) * (d / 30.0f);
+        }
         s.aVel = get(kAVel);
         s.mVel = get(kMVel);
         s.l1o1 = get(kMixL1O1) / 64.0f;
@@ -490,8 +527,8 @@ private:
             globalLfoPhase_[l] = wrapPhase(globalLfoPhase_[l] + hz / sr_ * (float)ctx.numFrames);
         }
 
-        s.mwVibSemis = 0.5f * pitchDepthSemis(get(kMwVib));   // wheel / aftertouch vibrato: finer scale
-        s.atVibSemis = 0.5f * pitchDepthSemis(get(kAtVib));
+        s.mwVibSemis = 0.5f * pitchDepthSemisEnv(get(kMwVib));   // wheel / aftertouch vibrato: finer scale
+        s.atVibSemis = 0.5f * pitchDepthSemisEnv(get(kAtVib));
         s.mwFiltOct = get(kMwFilt) / 64.0f * 5.0f;
         s.mwFLfoOct = get(kMwFLfo) / 64.0f * 5.0f;
         s.atFiltOct = get(kAtFilt) / 64.0f * 5.0f;
@@ -517,8 +554,27 @@ private:
         }
 
         // Effects
-        s.mixGain = dbToGain(get(kMixLevel) * 0.3f);   // 0..30 -> 0..+9 dB
+        {   // voice level (program byte 125), measured on the X-Station: about +1 dB per step up to
+            // 20 (+20.2 dB), +24.4 dB at 30 (higher values mute the hardware, so they are capped)
+            const float v = clamp(get(kMixLevel), 0.0f, 30.0f);
+            s.mixGain = dbToGain(v <= 20.0f ? v * 1.01f : 20.2f + (v - 20.0f) * 0.42f);
+        }
         s.dist = get(kDist) / 127.0f;
+        {
+            const CompSettings c = compSettingsFor(get(kCompGain), get(kCompThresh), get(kCompRatio));
+            s.compGain = c.gain; s.compSquash = c.squash; s.compOffsetDb = c.offsetDb;
+        }
+        s.distMakeup = distMakeupFor(get(kDist), get(kDistComp));
+        s.outGain = dbToGain((float)getInt(kOutLevel));
+        {
+            const float b = get(kEqBass), m = get(kEqMid), t = get(kEqTreble);
+            s.eq3 = b != 0.0f || m != 0.0f || t != 0.0f;
+            // Shapes measured with white noise on the X-Station: bass shelf ~200 Hz, mid bell
+            // ~2 kHz (about 1.8 octaves wide), treble shelf ~5 kHz, about +-11 dB at the ends.
+            eqBass_.setCoeffs(mpc::dsp::BiquadCoeffs::lowShelf(sr_, 200.0f, 0.5f, b / 64.0f * 11.0f));
+            eqMid_.setCoeffs(mpc::dsp::BiquadCoeffs::peak(sr_, 2000.0f, 0.9f, m / 64.0f * 11.7f));
+            eqTreble_.setCoeffs(mpc::dsp::BiquadCoeffs::highShelf(sr_, 5000.0f, 0.5f, t / 64.0f * 10.5f));
+        }
         eq_.set(get(kEqLevel), get(kEqFreq), sr_);
         eqR_.set(get(kEqLevel), get(kEqFreq), sr_);
         chorus_.set(getInt(kChType), get(kChSend), get(kChRate), get(kChDepth), get(kChFb));
@@ -688,7 +744,13 @@ private:
             if (s_.mode == 1 && s_.portaCoef >= 1.0f) v.pitch = (float)note;   // Mono AG with no glide time
             if (s_.portaCoef >= 1.0f && s_.mode == 0) v.pitch = (float)note;
             v.gate = true; v.sustained = false;
-            if (s_.mode == 0) { v.amp.noteOn(); v.mod.noteOn(); v.fm.trigger(); restartColour(v); }   // Mono re-triggers, Mono AG does not
+            // Legato envelope trigger: on the X-Station each program decides (byte 80, bit 0 amp,
+            // bit 1 mod), in Mono and Mono AG alike (measured). "Auto" keeps the pre-1.3.1
+            // behaviour for Jamiro's own sounds: Mono re-triggers, Mono AG does not.
+            const bool ampRe = s_.ampRetrig == 0 ? s_.mode == 0 : s_.ampRetrig == 2;
+            const bool modRe = s_.modRetrig == 0 ? s_.mode == 0 : s_.modRetrig == 2;
+            if (ampRe) { v.amp.noteOn(); restartColour(v); }
+            if (modRe) { v.mod.noteOn(); v.fm.trigger(); }
         }
         lastNote_ = note;
     }
@@ -735,7 +797,10 @@ private:
         {
             // Unison voices start at random phases: in-phase copies would add up to a sudden
             // level jump (and clipping) instead of a wide, chorused sound.
-            for (int o = 0; o < 3; ++o) { v.osc[o].phase = (o == 0 && U == 1) ? 0.0f : v.rng.nextFloat(); v.osc[o].n1 = v.osc[o].n2 = 0.0f; }
+            // Without unison all three oscillators start together at phase 0, as on the X-Station
+            // (measured: two detuned saws start at full level; random phases made a slow,
+            // hollow start of up to 200 ms, e.g. Angry Bass).
+            for (int o = 0; o < 3; ++o) { v.osc[o].phase = U == 1 ? 0.0f : v.rng.nextFloat(); v.osc[o].n1 = v.osc[o].n2 = 0.0f; }
             v.f1.reset(); v.f2.reset();
             v.odG = overdrive_.g; v.odC = overdrive_.comp; v.odW = overdrive_.wet; v.odActive = false; v.odFresh = true;
             v.odOs.reset();
@@ -922,6 +987,13 @@ private:
                 v.osc[o].bright *= std::exp(-(float)kCtrl / (secs * sr_));
             }
             v.pw[o] = clamp(s.pwPos[o] + l2 * s.pwLfo[o] + menv * s.pwEnv[o], -1.0f, 1.0f);
+            // DC of a narrowed pulse (+1 for `duty`, -1 for the rest): taken out of the ring
+            // modulator inputs, else the product leaks the other oscillator (+20 dB on Electro Bass).
+            {
+                const float apw = std::fabs(v.pw[o]);
+                const float d = apw > 0.98f ? 0.5f : 0.5f * apw;
+                v.dc[o] = s.wave[o] == kPulse ? -2.0f * d : 0.0f;
+            }
         }
         v.fmIndex = s.fmLvl + s.fmEnv * fmEnv;
         v.lvl[0] = clamp(s.lvl[0] + s.l1o1 * l1 + s.l2o1 * l2, 0.0f, 1.0f);
@@ -933,17 +1005,25 @@ private:
         oct = clamp(oct, 0.0f, 10.2f);
         const float hz = 20.0f * std::exp2(oct);
         // Damping: 12 dB = one stage from Butterworth (1.414) down past zero (self-oscillation);
-        // 24 dB = Butterworth pair, the second stage carrying the resonance.
+        // 24 dB = Butterworth pair at zero resonance; BOTH stages then sharpen together, which
+        // gives the wide resonant bump measured on the X-Station (white-noise and saw tests,
+        // 2026-11-30: harmonics a fifth below the peak already lifted ~+11 dB at resonance 100).
         const float rc = std::pow(s.reso, 0.75f);
         float k1, k2 = 2.0f;
-        if (s.slope == 1) { k1 = 1.848f; k2 = 0.765f - (0.765f + 0.12f) * rc; }
+        if (s.slope == 1)
+        {
+            const float r = std::pow(s.reso, kReso24Curve);
+            k1 = 1.848f * std::pow(10.0f, -kReso24A1 * r);
+            k2 = 0.765f * std::pow(10.0f, -kReso24A2 * r);
+        }
         else              { k1 = 1.414f - (1.414f + 0.12f) * rc; }
         v.f1.set(hz, k1);
         if (s.slope == 1) v.f2.set(hz, k2);
         // Band pass: scale by 1/Q so the peak sits at unity gain, like the other modes.
         v.bpGain = s.ftype == 1 ? std::fmax(k1, 0.08f) * (s.slope == 1 ? std::fmax(k2, 0.08f) : 1.0f) : 1.0f;
-        // Q normalise: pull the level down as resonance rises (classic ladder feel).
-        v.inGain = 1.0f - 0.6f * s.qnorm * s.reso;
+        // Q normalise: pull the level down as resonance rises (classic ladder feel). Measured on
+        // the X-Station at resonance 100: pass band -3.5 dB at Q Normalise 64, -11.5 dB at 127.
+        v.inGain = std::pow(10.0f, -kQNormDb * s.reso * std::pow(s.qnorm, 1.72f) / 20.0f);
     }
 
     void renderVoice(Voice& v, float* outL, float* outR, int n)
@@ -974,34 +1054,27 @@ private:
             if (need1) b = o1.render(s.wave[1], v.pw[1], 0.0f, v.rng, tables);
             if (need2) c = o2.render(s.wave[2], v.pw[2], fmOn ? v.fmIndex * b : 0.0f, v.rng, tables);
 
-            float mix = a * v.lvl[0] + b * v.lvl[1] + c * v.lvl[2] + a * b * s.ring;
+            float mix = a * v.lvl[0] + b * v.lvl[1] + c * v.lvl[2] + (a - v.dc[0]) * (b - v.dc[1]) * (0.8f * s.ring);   // 0.8: X-Station ring level
             if (noise) mix += v.rng.nextBipolar() * s.noise;
             mix *= v.inGain;
             if (overdrive_.on || v.odActive)
             {
                 // Overdrive at the filter input, run at 4x the sample rate (no aliasing). The
                 // knob is smoothed (no zipper crackle) and its first steps fade the drive in.
-                // Level: followers compare the power before and after the saturator, so the
-                // knob changes the colour, not the volume. They start from the fixed estimate
-                // Overdrive::comp, settle fast (15 ms) during the first 60 ms of a note, so
-                // short and percussive sounds get the right level, then go slow (120 ms,
-                // several cycles of the lowest notes) so the gain cannot ripple inside a cycle.
+                // Since 1.2.0 it is NOT level-matched any more: measured on the X-Station, the
+                // overdrive gets louder as it squares the wave (+4 dB at 64, +7 dB at 127 on a
+                // saw), and the level followers of 1.1.x made the start of notes swell.
                 if (!v.odActive)
                 {
                     v.odActive = true; v.odOs.prime(mix);
-                    v.odG = overdrive_.g; v.odC = overdrive_.comp; v.odIn = v.odOut = 0.0f; v.odT = 0;
+                    v.odG = overdrive_.g; v.odC = overdrive_.comp;
                     if (v.odFresh) { v.odFresh = false; v.odW = overdrive_.wet; } else v.odW = 0.0f;
                 }
                 v.odG += odA_ * (overdrive_.g - v.odG);
+                v.odC += odA_ * (overdrive_.comp - v.odC);
                 v.odW += odA_ * ((overdrive_.on ? overdrive_.wet : 0.0f) - v.odW);
-                const float g = v.odG, w = v.odW;
-                const float d = v.odOs.process(mix, [g, w](float u) { return u + w * (fastTanh(g * u) - u); });
-                const float la = v.odT < odFastN_ ? odLf_ : odL_;
-                if (v.odT < odFastN_) ++v.odT;
-                v.odIn += la * (mix * mix - v.odIn);
-                v.odOut += la * (d * d - v.odOut);
-                if (v.odOut > 1e-8f) v.odC += la * (clamp(std::sqrt(v.odIn / v.odOut), 0.25f, 4.0f) - v.odC);
-                mix = d * v.odC;
+                const float g = v.odG, w = v.odW, m = v.odC;
+                mix = v.odOs.process(mix, [g, w, m](float u) { return u + w * (m * fastTanh(g * u) - u); });
                 if (!overdrive_.on && v.odW < 1e-4f) v.odActive = false;   // faded out: back to bypass
             }
 
@@ -1022,31 +1095,18 @@ private:
         float* L = ctx.outputs[0];
         float* R = ctx.numOutputs > 1 ? ctx.outputs[1] : nullptr;
         const Settings& s = s_;
-        // Distortion (reworked in 1.1.2), built like a bass distortion pedal:
-        //  1. Level-independent: the signal is divided by its own level (50 ms follower)
-        //     before the saturator and multiplied back after. The grit is the same at the
-        //     start and at the end of a note, and the volume simply follows the envelope
-        //     (1.1.1 drove the decaying signal directly, so the grit and the loudness
-        //     changed as notes died away).
-        //  2. A fixed 20 % of the clean (normalised) signal stays in the blend, like the
-        //     "clean blend" of bass pedals: it keeps the body and the even harmonics that a
-        //     pure square wave loses (that is what sounded hollow and thin).
-        //  3. Tanh at 4x oversampling, softer top (x12 instead of x41 on the normalised
-        //     signal): stays a fat, rounded square instead of a razor-edged one.
-        //  4. Tone low-pass after it (12 dB/oct, 18 kHz at low settings down to 6 kHz at the
-        //     top) removes the fizz above the harmonics that matter.
-        //  5. Slow level match (200 ms) on the normalised signal: same loudness as clean.
-        // The knob is smoothed and the first steps fade the effect in.
-        const float driveTarget = 1.0f + 11.0f * s.dist * s.dist;
-        const float wetTarget = 0.8f * clamp(s.dist * 10.0f, 0.0f, 1.0f);
+        // Distortion (reworked in 1.2.0 from measurements of the X-Station, 2026-11-30):
+        // a plain static saturator, as on the hardware. A saw at 64 comes out with its 2nd
+        // harmonic at -10 dB and +5 dB louder; at 127 it is a clean square (even harmonics
+        // under -50 dB) about +10 dB louder. No level matching and no tone filter any more
+        // (the 1.1.2 level followers made notes swell in over ~100 ms and sit 4 dB low).
+        // The drive is referred to one voice at full level (kDistRef), so chords and several
+        // oscillators drive it harder, like the hardware. 4x oversampled; the knob is
+        // smoothed and its first steps fade the effect in.
+        const float driveTarget = std::pow(35.0f, std::pow(s.dist, 2.38f));
+        const float wetTarget = clamp(s.dist * 10.0f, 0.0f, 1.0f);
+        const float makeup = s.distMakeup;
         const float knobA = 1.0f - std::exp(-1.0f / (0.03f * sr_));   // 30 ms knob smoothing
-        const float levA = 1.0f - std::exp(-1.0f / (0.05f * sr_));    // 50 ms level detector
-        const float envA = 1.0f - std::exp(-1.0f / (0.2f * sr_));     // 200 ms level match
-        if (s.dist > 0.0f || distActive_)
-        {
-            const float toneHz = 18000.0f * std::pow(6000.0f / 18000.0f, s.dist);
-            distToneL_.set(toneHz, 0.3f); distToneR_.set(toneHz, 0.3f);
-        }
         float gl = 1.0f, gr = 1.0f;
         for (int i = 0; i < ctx.numFrames; ++i)
         {
@@ -1057,40 +1117,39 @@ private:
                 const float ang = (p + 1.0f) * 0.25f * kPi;
                 gl = std::cos(ang) * kSqrt2; gr = std::sin(ang) * kSqrt2;
             }
-            float l = L[i] * s.mixGain, r = (R ? R[i] : L[i]) * s.mixGain;
+            // X-Station effects order: compressor -> distortion -> output level -> EQ.
+            float l = L[i] * s.mixGain * s.compGain, r = (R ? R[i] : L[i]) * s.mixGain * s.compGain;
+            if (s.compSquash)
+            {
+                // 3:1 above and below the reference level of one full voice (kCompRef), with the
+                // measured output offset at that level; RMS follower 10 ms up / 150 ms down.
+                const float p = 0.5f * (l * l + r * r);
+                compEnv_ += (p > compEnv_ ? compAtt_ : compRel_) * (p - compEnv_);
+                const float inDb = 10.0f * std::log10(compEnv_ + 1e-12f);
+                // Below 12 dB under the reference the gain stops rising: silence between notes and
+                // quiet tails are not pumped up (that made a burst at the next note's start).
+                const float gDb = s.compOffsetDb + (2.0f / 3.0f) * clamp(kCompRefDb - inDb, -40.0f, 12.0f);
+                compG_ += 0.002f * (std::pow(10.0f, gDb / 20.0f) - compG_);
+                l *= compG_; r *= compG_;
+            }
             if (s.dist > 0.0f || distActive_)
             {
                 if (!distActive_)
                 {
                     distActive_ = true;
-                    distLev_ = 0.5f * (l * l + r * r);
-                    const float lv = std::sqrt(distLev_) + 1e-4f;
-                    distOsL_.prime(l / lv); distOsR_.prime(r / lv);
+                    distOsL_.prime(l * (1.0f / kDistRef)); distOsR_.prime(r * (1.0f / kDistRef));
                     distDrive_ = driveTarget; distWet_ = 0.0f;
-                    distIn_ = distOut_ = 0.0f; distGain_ = 1.0f;
-                    distToneL_.reset(); distToneR_.reset();
                 }
                 distDrive_ += knobA * (driveTarget - distDrive_);
                 distWet_ += knobA * (wetTarget - distWet_);
-                // 1. normalise by the (stereo-linked) level
-                distLev_ += levA * (0.5f * (l * l + r * r) - distLev_);
-                const float lev = std::sqrt(distLev_) + 1e-4f, inv = 1.0f / lev;
-                const float xl = l * inv, xr = r * inv;
-                // 2 + 3. tanh at 4x with the clean blend (w: 0 -> 0.8)
-                const float d = distDrive_, w = distWet_;
-                const auto shape = [d, w](float u) { return u + w * (fastTanh(d * u) - u); };
-                float dl = distOsL_.process(xl, shape), dr = distOsR_.process(xr, shape);
-                // 4. tone low-pass
-                dl = distToneL_.process(dl, mpc::dsp::SVF::Mode::Lowpass);
-                dr = distToneR_.process(dr, mpc::dsp::SVF::Mode::Lowpass);
-                // 5. slow level match in the normalised domain, then restore the level
-                distIn_ += envA * (0.5f * (xl * xl + xr * xr) - distIn_);
-                distOut_ += envA * (0.5f * (dl * dl + dr * dr) - distOut_);
-                const float target = distOut_ > 1e-9f ? clamp(std::sqrt(distIn_ / distOut_), 0.1f, 4.0f) : distGain_;
-                distGain_ += envA * (target - distGain_);
-                l = dl * distGain_ * lev; r = dr * distGain_ * lev;
+                const float d = distDrive_, w = distWet_, m = makeup;
+                const auto shape = [d, w, m](float u) { return u + w * (m * fastTanh(d * u) - u); };
+                l = kDistRef * distOsL_.process(l * (1.0f / kDistRef), shape);
+                r = kDistRef * distOsR_.process(r * (1.0f / kDistRef), shape);
                 if (s.dist <= 0.0f && distWet_ < 1e-4f) distActive_ = false;   // faded out
             }
+            l *= s.outGain; r *= s.outGain;
+            if (s.eq3) { eqBass_.process(l, r); eqMid_.process(l, r); eqTreble_.process(l, r); }
             l = eq_.process(l) * gl;
             r = eqR_.process(r) * gr;
             if (chorus_.active()) chorus_.process(l, r);
@@ -1120,20 +1179,18 @@ private:
 
     MidiControllers controllers_;
     TiltEQ eq_, eqR_;
+    float compEnv_ = 0.0f, compG_ = 1.0f, compAtt_ = 0.002f, compRel_ = 0.0002f;   // X-Station compressor
+    mpc::dsp::StereoBiquad eqBass_, eqMid_, eqTreble_;          // X-Station 3-band EQ
     ChorusPhaser chorus_;
     StereoDelay delay_;
     Reverb reverb_;
     PeakLimiter limiter_;
     Overdrive overdrive_;
-    float odA_ = 0.001f, odL_ = 0.0002f, odLf_ = 0.0015f;   // overdrive knob smoothing / level followers (slow, fast)
-    int odFastN_ = 2646;                                       // fast-follower time at a note start (samples)
+    float odA_ = 0.001f;   // overdrive knob smoothing
     Smoother volume_;
     float sr_ = 44100.0f, panPhase_ = 0.0f, globalLfoPhase_[2] = {0.0f, 0.0f};
-    float distIn_ = 0.0f, distOut_ = 0.0f, distGain_ = 1.0f;   // distortion level matching
     Oversampler4x distOsL_, distOsR_;                         // 4x oversampling for the distortion
     float distDrive_ = 1.0f, distWet_ = 0.0f;                     // smoothed distortion knob
-    float distLev_ = 0.0f;                                        // distortion input level (power)
-    mpc::dsp::SVF distToneL_, distToneR_;                         // distortion tone low-pass
     bool distActive_ = false;
     float dcR_ = 0.9993f, dcXL_ = 0.0f, dcYL_ = 0.0f, dcXR_ = 0.0f, dcYR_ = 0.0f;   // output DC blocker
 };

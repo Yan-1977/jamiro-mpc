@@ -524,6 +524,55 @@
           "polarity": "bipolar"
         }
       ]
+    },
+    {
+      "name": "FX MENU",
+      "controls": [
+        {
+          "param": "Comp Gain",
+          "widget": "knob"
+        },
+        {
+          "param": "Comp Thresh",
+          "widget": "knob"
+        },
+        {
+          "param": "Comp Ratio",
+          "widget": "knob"
+        },
+        {
+          "param": "Dist Comp",
+          "widget": "knob"
+        },
+        {
+          "param": "EQ Bass",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "EQ Mid",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "EQ Treble",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "Out Level",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "Amp Retrig",
+          "widget": "switch"
+        },
+        {
+          "param": "Mod Retrig",
+          "widget": "switch"
+        }
+      ]
     }
   ]
 }

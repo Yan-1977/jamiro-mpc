@@ -75,6 +75,7 @@ Les sons d'arpèges et de percussions sont en général plus discrets. Quelques 
 | FILT/ENV | Cutoff, résonance, overdrive, key track ; env, LFO2, type, pente ; enveloppe Mod ; enveloppe Amp |
 | LFO/ARP | LFO1 et LFO2 (onde, vitesse, delay, sync) ; arpégiateur ; vélocité Amp et Mod |
 | FX | Mix chorus, envoi delay, envoi reverb, distorsion ; chorus ; delay ; reverb ; EQ |
+| FX MENU (touche FX une 2e fois) | Compresseur X-Station (gain, seuil, ratio), compensation de la distorsion ; égaliseur 3 bandes et niveau de sortie ; Amp Retrig / Mod Retrig (redémarrage des enveloppes en Mono et Mono AG) |
 
 Ces réglages n'ont pas de place à l'écran, mais ils sont sauvegardés, chargés par les programmes
 et automatisables : VCO Drift, Q Normalise, Filt Velo, MW Filt LFO, AT Vibrato, AutoPan Dep/Rate,
@@ -132,6 +133,60 @@ HIIR de Laurent de Soras (licence WTFPL) ; les coefficients ont été calculés 
   filtre anti-DC à 5 Hz en sortie : les ondes pulse très étroites créaient un fort décalage
   continu (« poc » en début/fin de note, marge perdue). Volume de 14 patchs réajusté pour
   rester comme en 1.1.3.
+- 1.2.0 : moteur recalé sur une vraie X-Station. 63 sons de test (une seule chose changée à
+  la fois) ont été envoyés à la machine et enregistrés automatiquement, puis comparés au
+  plugin (les outils de mesure ne sont pas dans ce dépôt : ils lisent les banques Novation).
+  - Largeur d'impulsion (PW) : sur la X-Station elle agit sur TOUTES les ondes (scie, sinus,
+    triangle, Ana Bass, orgue...), pas seulement le carré : l'onde est ajoutée à elle-même
+    décalée. PW 63 = une octave plus haut (c'est ce qui faisait « Angry Bass » une octave
+    trop bas dans le plugin). Le carré étroit a aussi la bonne largeur.
+  - Les 3 oscillateurs démarrent ensemble à chaque note (plus d'attaque molle de 100-200 ms
+    sur les sons à oscillateurs désaccordés).
+  - Résonance : bosse large et forte comme la machine (+17 dB à 100, presque sifflante à
+    127) ; Q Normalise baisse les graves comme sur la machine (-11 dB au maximum).
+  - Overdrive et Distortion : même grain que la machine (carré net au maximum) et le volume
+    monte avec le réglage comme sur la machine (Overdrive +7 dB, Distortion +10 dB au max) ;
+    plus de démarrage lent ni de baisse de volume sur la Distortion.
+  - LFO : vitesses (3,3 Hz à 64, 26 Hz à 100), profondeur du vibrato et du LFO de filtre
+    mesurées sur la machine. Attaque d'enveloppe un peu plus lente (comme la machine).
+  - Les profondeurs d'enveloppe de hauteur et de molette ne sont pas encore mesurées.
+- 1.3.0 : l'étage d'effets propre à la X-Station, mesuré sur la machine (plus de 200 mesures
+  envoyées automatiquement à la X-Station et enregistrées) :
+  - Compresseur X-Station (gain, seuil, ratio) avant la Distortion. C'est lui qui donne la
+    grosse saturation d'« Angry Bass » (+17,5 dB avant la Distortion). Gain 0 = éteint ;
+    ratio 64 = pas de gain du tout (50 sons des banques) ; ratio sous 44 = vraie compression.
+  - Compensation de la Distortion (la machine baisse le son distordu : 0 = +20 dB, 127 = à
+    peine plus fort que le son clair), niveau de sortie (1 dB par pas) et égaliseur 3 bandes
+    (graves ~200 Hz, médiums ~2 kHz, aigus ~5 kHz, ±11 dB). Lus dans les banques .syx.
+  - L'ancien « EQ » du K-Station ne fait rien sur la X-Station : il est neutre pour les
+    banques X-Station (il assombrissait ou amincissait certains sons).
+  - Niveau de voix (octet 125) : +1 dB par pas comme la machine (au lieu de 0,3 dB).
+  - Chorus et phaser : envoi (le son direct reste plein) au lieu de baisser le volume.
+  - Delay : écho numérique propre, aussi fort que le son direct à l'envoi 127, chaque
+    répétition = feedback/128 ; temps inchangés (déjà justes).
+  - Reverb : durées et niveaux des 6 types et de « Decay » recalés sur la machine.
+  - Modulation en anneau : plus de fuite d'oscillateur avec les ondes pulse étroites (Electro
+    Bass), niveau recalé.
+  - Volume de chaque preset des deux banques recalé sur la X-Station (200 presets enregistrés) :
+    90 % à ±1 dB des écarts de la machine. Une note seule ne touche plus le limiteur de sortie
+    (en 1.2.0 presque tous les sons étaient écrasés par ce limiteur).
+  - Nouveaux réglages ajoutés à la fin (Comp Gain, Dist Comp, Out Level, EQ Bass/Mid/Treble,
+    Comp Thresh, Comp Ratio), lus depuis les banques (à l'écran depuis 1.3.1).
+  - Reste différent : le chorus au maximum (un peu moins fort que la machine) ; la
+    modulation en anneau n'a pas exactement le même équilibre d'harmoniques.
+- 1.3.1 : modes de voix et page « FX MENU ».
+  - Mono / Mono AG : quand on joue une note en gardant la précédente enfoncée, les
+    enveloppes redémarrent ou non selon le réglage du preset (octet 80 des banques : bit 1 =
+    enveloppe d'ampli, bit 2 = enveloppe de modulation), en Mono comme en Mono AG, comme sur
+    la X-Station (mesuré). Avant, Mono AG ne redémarrait jamais : la 2e note était étouffée.
+    Nouveaux réglages Amp Retrig / Mod Retrig (AUTO = comportement d'avant pour les sons
+    « Jamiro », OFF, ON).
+  - Portamento recalé sur la machine (90 ms à 60, 320 ms à 80) ; il était 2,5 à 3,5 fois trop
+    lent au milieu. « Jamiro Saw Lead » garde exactement son glissé (réglage passé à 58).
+    Attention : un projet déjà enregistré avec du portamento glissera plus vite.
+  - Nouvelle page FX MENU (appuyer deux fois sur la touche FX) : Comp Gain, Comp Thresh,
+    Comp Ratio, Dist Comp, EQ Bass / Mid / Treble, Out Level, Amp Retrig, Mod Retrig.
+    Les autres pages ne changent pas.
 - Mêmes paramètres qu'en 1.0 : banques et projets se rechargent à l'identique.
 - CPU : un peu plus quand Overdrive ou Distortion sont au-dessus de 0 (rien de changé à 0).
 

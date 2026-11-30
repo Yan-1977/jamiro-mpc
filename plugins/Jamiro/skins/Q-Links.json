@@ -167,6 +167,29 @@
           "Q-Link 15": 112,
           "Q-Link 16": 114
         }
+      },
+      {
+        "Tab": 6,
+        "SubTab": 2,
+        "Bank Direction": "RowTopDown",
+        "Q-Links": {
+          "Q-Link 1": -1,
+          "Q-Link 2": -1,
+          "Q-Link 3": -1,
+          "Q-Link 4": -1,
+          "Q-Link 5": 128,
+          "Q-Link 6": 129,
+          "Q-Link 7": -1,
+          "Q-Link 8": -1,
+          "Q-Link 9": 123,
+          "Q-Link 10": 124,
+          "Q-Link 11": 125,
+          "Q-Link 12": 122,
+          "Q-Link 13": 120,
+          "Q-Link 14": 126,
+          "Q-Link 15": 127,
+          "Q-Link 16": 121
+        }
       }
     ]
   },

@@ -21,11 +21,13 @@ play your X-Station sounds on the MPC.
 ## Features
 
 - 8 voices, 3 oscillators per voice, plus noise and ring modulation (1×2). Unison up to 8 voices.
-- Voice modes Mono, Mono AG (auto-glide on legato notes), Poly 1 and Poly 2; portamento.
-- 17 waveforms: sine, triangle, saw (with "double saw"), variable pulse, 4 noise types, and 9
+- Voice modes Mono, Mono AG (auto-glide on legato notes), Poly 1 and Poly 2; portamento timed
+  like the hardware; legato envelope re-trigger per program, as on the X-Station.
+- 17 waveforms: sine, triangle, saw, variable pulse, 4 noise types, and 9
   additive tables (organ, harpsichord, e-piano, slap bass, Rhodes, tine, Wurly, Clavinet, analog
   bass). Their harmonic levels, the noise colours and the relative loudness of every waveform
   were measured on a real X-Station; the tables are resynthesised from those levels, not samples.
+  Pulse width works on every wave, like the hardware (PW 63 = the wave one octave up).
 - Osc 1 > 2 hard sync, osc 2 > 3 FM with its own AD envelope, LFO / envelope level modulation.
 - Filter: low-, band- or high-pass, 12 or 24 dB, overdrive, Q normalise, key tracking, envelope,
   LFO 2, velocity, mod wheel and aftertouch.
@@ -35,9 +37,10 @@ play your X-Station sounds on the MPC.
   and velocity.
 - Arpeggiator synced to the MPC tempo: Up, Down, Up-Down 1/2, Played, Random, Chord; 1-4 octaves;
   gate; latch.
-- Effects: distortion, tilt EQ, chorus/phaser, stereo delay (tempo sync), reverb (6 sizes),
-  pan and auto-pan.
-- 6 touch-screen pages plus an LFO MENU sub-page (press the LFO/ARP key again), all controls on
+- Effects: the X-Station's compressor, distortion with level compensation, 3-band EQ and output
+  level; chorus/phaser, stereo delay (tempo sync), reverb (6 sizes), pan and auto-pan.
+- 6 touch-screen pages plus LFO MENU and FX MENU sub-pages (press the LFO/ARP or FX key again),
+  all controls on
   Q-Links. 7 original programs built in.
 
 ## Tested on
@@ -105,6 +108,33 @@ A French README is in `plugins/Jamiro/README.md`.
 
 ## Changes
 
+- **1.3.1**: voice modes and a new FX MENU page. In Mono and Mono AG, a note played while the
+  previous key is still held now re-triggers the envelopes or not according to the program, as on
+  the X-Station (program byte 80: bit 0 amp envelope, bit 1 mod envelope; measured identical in
+  Mono and Mono AG). Before, Mono AG never re-triggered, so a second legato note on a decaying
+  sound was almost silent. New Amp Retrig / Mod Retrig settings (AUTO keeps the previous behaviour
+  for the built-in programs). Portamento recalibrated on the hardware (90 ms at 60, 320 ms at 80;
+  it was 2.5-3.5x too slow in the middle of the range); "Jamiro Saw Lead" keeps its glide.
+  Projects saved with portamento will glide faster. New FX MENU sub-page (press FX again) with the
+  X-Station effects stage and the two re-trigger switches; the other pages are unchanged.
+- **1.3.0**: the X-Station's own effects stage, measured on the hardware and read from the
+  banks: compressor (gain, threshold, ratio) before the distortion (gives "Angry Bass" its heavy
+  drive), distortion level compensation, output level, 3-band EQ (bass ~200 Hz, mid ~2 kHz,
+  treble ~5 kHz). The K-Station EQ bytes do nothing on an X-Station and are now neutral for
+  X-Station banks. Voice level byte now +1 dB per step like the hardware. Chorus and phaser are
+  sends (the dry sound keeps its level); clean digital delay (first echo as loud as the dry sound
+  at send 127, each repeat = feedback/128); reverb sizes, decay and level refitted; ring
+  modulation no longer leaks an oscillator with narrow pulses. Level of every bank program
+  calibrated against recordings of the hardware (200 programs, 90 % within 1 dB of its level
+  relations); a single note no longer hits the output limiter. New parameters are added at the
+  end: existing projects load unchanged.
+- **1.2.0**: engine recalibrated on a real X-Station with automated test sounds (one setting
+  changed at a time, played and recorded from the hardware). Pulse width acts on every wave
+  (the wave plus a copy of itself shifted by PW; PW 63 = one octave up), oscillators start in
+  phase at each note (no soft 100-200 ms start on detuned sounds), wider and stronger resonance
+  and the hardware's Q Normalise curve, Overdrive and Distortion with the hardware's drive curve
+  and level (no more level matching or slow start), LFO speeds, vibrato and filter-LFO depths and
+  attack times measured on the hardware.
 - **1.1.4**: low notes no longer buzz. The Overdrive is back at the filter input, as on the
   X-Station and in 1.0.6: from 1.0.7 to 1.1.3 it drove the filter output, which turned filtered
   basses into square waves with a steady fizz up to 10 kHz on deep notes, even with the filter

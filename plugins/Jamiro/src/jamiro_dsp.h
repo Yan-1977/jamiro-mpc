@@ -43,12 +43,110 @@ inline float envTimeMs(float v) { return 0.5f * std::pow(40000.0f, clamp(v, 0.0f
 inline float cutoffOct(float v) { return v * (9.9f / 127.0f); }
 
 // LFO speed: 0 -> 0.05 Hz, 68 -> ~5 Hz, 127 -> ~270 Hz (capped at 120 Hz).
-inline float lfoHz(float v) { float hz = 0.0621f * std::exp2(clamp(v, 0.0f, 127.0f) * 0.0976f); return hz > 120.0f ? 120.0f : hz; }
+// LFO speed 0..127 -> Hz, measured on the X-Station (2026-11-30): 0.82 Hz at 40, 1.42 at 50,
+// 3.3 at 64, 8.4 at 80, 26 at 100: the rate doubles about every 12 steps.
+inline float lfoHz(float v) { float hz = 0.081f * std::exp2(clamp(v, 0.0f, 127.0f) * 0.0835f); return hz > 130.0f ? 130.0f : hz; }
 
-// Bipolar pitch depth (-64..63) -> semitones. 30 = exactly one octave at full LFO
-// swing (that is what the "chromatic" LFO trick relies on), small values give a
-// gentle vibrato.
+// Bipolar pitch depth (-64..63) -> semitones of LFO swing (peak), measured on the X-Station
+// with a triangle LFO (2026-11-30): +-0.07 semitone at 5, 0.28 at 10, 2.0 at 20, 5.9 at 30
+// (an octave peak to peak: the "chromatic" LFO trick), 28 at 63. Log-linear between points.
 inline float pitchDepthSemis(float d)
+{
+    static const float kD[6] = { 0.0f, 5.0f, 10.0f, 20.0f, 30.0f, 64.0f };
+    static const float kS[6] = { 0.0f, 0.067f, 0.278f, 1.99f, 5.87f, 30.0f };
+    const float a = std::fabs(d) > 64.0f ? 64.0f : std::fabs(d);
+    float s = 0.0f;
+    if (a <= kD[1]) s = kS[1] * a / kD[1];
+    else
+        for (int i = 1; i < 5; ++i)
+            if (a <= kD[i + 1])
+            {
+                const float t = (a - kD[i]) / (kD[i + 1] - kD[i]);
+                s = kS[i] * std::pow(kS[i + 1] / kS[i], t);
+                break;
+            }
+    return d < 0.0f ? -s : s;
+}
+
+// X-Station compressor gain (extension byte 86, 0..127), applied before the distortion.
+// Measured 2026-11-30: a static gain, the same at any input level: +2.1 dB at 1, +5.5 at 4,
+// +8.8 at 8, +11.7 at 16, +14.8 at 32, +16.6 at 64, +17.5 at 127.
+inline float compGainFor(float v)
+{
+    static const float kV[11] = { 0, 1, 2, 4, 8, 16, 32, 48, 64, 96, 127 };
+    static const float kG[11] = { 1.0f, 1.27f, 1.51f, 1.88f, 2.75f, 3.85f, 5.50f, 6.31f, 6.76f, 7.24f, 7.50f };
+    const float a = clamp(v, 0.0f, 127.0f);
+    for (int i = 0; i < 10; ++i)
+        if (a <= kV[i + 1]) return kG[i] + (kG[i + 1] - kG[i]) * (a - kV[i]) / (kV[i + 1] - kV[i]);
+    return kG[10];
+}
+
+// X-Station compressor (extension bytes 86 gain, 92 threshold, 87 ratio). Measured on the
+// hardware (2026-11-30) with a saw at two levels 10 dB apart:
+//  - gain 0: the whole compressor is off, whatever the other two bytes;
+//  - ratio byte 44..64: no compression, only a gain: compGainFor(gain) in dB x (threshold/127)
+//    x ((64 - ratio)/20)^0.7, so ratio 64 cancels the gain completely (50 bank sounds);
+//  - ratio byte below 44: real compression, about 3:1, with an output offset at the level of
+//    one full voice taken from the measurements (threshold 28 and 64, ratio 0 / 9 / 25 / 44).
+struct CompSettings { float gain = 1.0f; bool squash = false; float offsetDb = 0.0f; };
+inline CompSettings compSettingsFor(float g, float th, float ratio)
+{
+    CompSettings c;
+    if (g <= 0.0f) return c;
+    th = clamp(th, 0.0f, 127.0f);
+    const float r = clamp(ratio, 0.0f, 64.0f);
+    const float gDb = 20.0f * std::log10(compGainFor(g));
+    if (r >= 44.0f)
+    {
+        c.gain = std::pow(10.0f, gDb * (th / 127.0f) * std::pow((64.0f - r) / 20.0f, 0.7f) / 20.0f);
+        return c;
+    }
+    // measured offsets (dB) at gain 20 (+12.7 dB): rows threshold 28 / 64, columns ratio 0 / 9 / 25 / 44
+    static const float kR[4] = { 0.0f, 9.0f, 25.0f, 44.0f };
+    static const float kOff[2][4] = { { -20.2f, -15.5f, -7.3f, 2.7f }, { -8.2f, -5.6f, -0.3f, 6.0f } };
+    int j = 0; while (j < 2 && r > kR[j + 1]) ++j;
+    const float fr = (r - kR[j]) / (kR[j + 1] - kR[j]);
+    const float a = kOff[0][j] + (kOff[0][j + 1] - kOff[0][j]) * fr;
+    const float b = kOff[1][j] + (kOff[1][j + 1] - kOff[1][j]) * fr;
+    const float ft = clamp((th - 28.0f) / 36.0f, -0.8f, 1.8f);
+    // other gain settings shift the offset like the plain-gain case does
+    const float shift = (gDb - 12.7f) * (th / 127.0f);
+    c.squash = true; c.offsetDb = a + (b - a) * ft + shift;
+    return c;
+}
+
+// Distortion output make-up (linear) for Distortion d and Compensation c (both 0..127).
+// Measured on the X-Station with a full-level saw, total level change vs the clean sound (dB):
+//            c=0    64   100   127
+//   d= 30   5.1   2.9   1.3   0.0
+//   d= 64  13.3   8.9   5.0   0.3
+//   d=100  19.3  14.3   9.2   1.9
+//   d=127  20.0  14.9   9.8   2.3
+// The saturator itself (tanh, drive 35^(a^2.38)) already changes the level of a saw by T(d);
+// the make-up is the rest. Static (the same at -10 dB input), so it is a gain, not a compressor.
+inline float distMakeupFor(float d, float c)
+{
+    static const float kD[5] = { 0, 30, 64, 100, 127 };
+    static const float kC[4] = { 0, 64, 100, 127 };
+    static const float kGdb[5][4] = { { 0, 0, 0, 0 }, { 5.1f, 2.9f, 1.3f, 0.0f }, { 13.3f, 8.9f, 5.0f, 0.3f },
+                                      { 19.3f, 14.3f, 9.2f, 1.9f }, { 20.0f, 14.9f, 9.8f, 2.3f } };
+    d = clamp(d, 0.0f, 127.0f); c = clamp(c, 0.0f, 127.0f);
+    int i = 0; while (i < 3 && d > kD[i + 1]) ++i;
+    int j = 0; while (j < 2 && c > kC[j + 1]) ++j;
+    const float fd = (d - kD[i]) / (kD[i + 1] - kD[i]), fc = (c - kC[j]) / (kC[j + 1] - kC[j]);
+    const float g0 = kGdb[i][j] + (kGdb[i][j + 1] - kGdb[i][j]) * fc;
+    const float g1 = kGdb[i + 1][j] + (kGdb[i + 1][j + 1] - kGdb[i + 1][j]) * fc;
+    const float gdb = g0 + (g1 - g0) * fd;
+    const float a = d / 127.0f;
+    const float g = std::pow(35.0f, std::pow(a, 2.38f));
+    // RMS of tanh(g*u), u spread evenly over -1..1, is sqrt(1 - tanh(g)/g); a saw's is sqrt(1/3).
+    const float tdb = 10.0f * std::log10(std::fmax(1.0f - std::tanh(g) / g, 1e-6f) * 3.0f);
+    return std::pow(10.0f, (gdb - tdb) / 20.0f);
+}
+
+// Mod-envelope / wheel pitch depth: the curve used before 1.2.0 (not yet measured on the
+// hardware). 30 = 12 semitones at full envelope.
+inline float pitchDepthSemisEnv(float d)
 {
     const float a = std::fabs(d) / 30.0f;
     float s = 12.0f * a * a;
@@ -253,29 +351,32 @@ struct Osc
     // Advance one sample. Returns true if the phase wrapped (for hard sync).
     void advance() { phase += inc; wrapped = false; if (phase >= 1.0f) { phase -= 1.0f; wrapped = true; } }
 
-    // pw: -1..1 (0 = square / single saw). pm: phase offset in cycles (FM).
+    // pw: -1..1 (0 = square / single wave). pm: phase offset in cycles (FM).
+    //
+    // Pulse width on the X-Station acts on EVERY periodic wave, not only the pulse (measured
+    // 2026-11-30 with test sounds sent to the hardware): the wave is added to a copy of itself
+    // shifted by d = |PW| x half a cycle, at half level:  0.5 * (w(t) + w(t + d)).
+    // PW 0 = the plain wave; PW +/-32 cancels harmonics 2, 6, 10...; PW +/-63 = the wave one octave
+    // up at -6 dB (sine and triangle cancel out). For the pulse, the same d sets the duty cycle.
     float render(int wave, float pw, float pm, mpc::dsp::Xorshift32& rng, const WaveTables& tables)
     {
         const float dt = inc < 1e-6f ? 1e-6f : (inc > 0.45f ? 0.45f : inc);
         const float t = pm == 0.0f ? phase : wrapPhase(phase + pm);
+        const float apw = std::fabs(pw);                        // PW value / 64
+        const float d = apw > 0.98f ? 0.5f : 0.5f * apw;        // 32 -> quarter cycle, 63 -> half (octave)
+        if ((wave != kPulse && wave < kWhite) || wave >= kFirstTable)
+        {
+            const float y = periodic(wave, t, dt, tables);
+            if (d < 0.001f) return y;
+            float t2 = t + d; if (t2 >= 1.0f) t2 -= 1.0f;
+            return 0.5f * (y + periodic(wave, t2, dt, tables));
+        }
         switch (wave)
         {
-            case kSine: return mpc::dsp::WavetableSine::lookup(t);
-            case kTriangle: return 1.288f * (1.0f - 4.0f * std::fabs(t - 0.5f));   // +2.2 dB vs saw, as measured on the X-Station
-            case kSaw:
-            {
-                float y = 2.0f * t - 1.0f - polyBlep(t, dt);
-                const float a = std::fabs(pw);
-                if (a > 0.001f)   // "double saw": a second saw half a cycle later, up to one octave
-                {
-                    float t2 = t + 0.5f; if (t2 >= 1.0f) t2 -= 1.0f;
-                    y = (y + a * (2.0f * t2 - 1.0f - polyBlep(t2, dt))) / (1.0f + 0.5f * a);
-                }
-                return y;
-            }
             case kPulse:
             {
-                const float duty = 0.5f - 0.47f * std::fabs(pw);
+                const float duty = 0.5f - d;
+                if (duty < dt) return 0.0f;   // fully narrowed pulse: silence, as on the hardware
                 float y = t < duty ? 1.0f : -1.0f;
                 y += polyBlep(t, dt);
                 float t2 = t + 1.0f - duty; if (t2 >= 1.0f) t2 -= 1.0f;
@@ -301,6 +402,18 @@ struct Osc
                 n2 += 0.57466f * (h1 - n2); const float h2 = h1 - n2;
                 return 0.4857f * (x + 8.0f * h2);
             }
+            default: return 0.0f;
+        }
+    }
+
+    // Sine, triangle, saw and the sampled-style tables at phase t (no pulse width).
+    float periodic(int wave, float t, float dt, const WaveTables& tables) const
+    {
+        switch (wave)
+        {
+            case kSine: return mpc::dsp::WavetableSine::lookup(t);
+            case kTriangle: return 1.288f * (1.0f - 4.0f * std::fabs(t - 0.5f));   // +2.2 dB vs saw, as measured on the X-Station
+            case kSaw: return 2.0f * t - 1.0f - polyBlep(t, dt);
             default:
             {
                 // level of each table relative to the saw, as on the X-Station
@@ -565,10 +678,12 @@ public:
                 lp_[c] += lpA_ * (sum - lp_[c]);            // tame the feedback brightness
                 dl_[c].write(in[c] + lp_[c] * fbk_);
                 hp_[c] += hpA_ * (sum - hp_[c]);            // keep the lows out of the wet signal
-                wet[c] = sum - hp_[c];
+                wet[c] = sum - hp_[c];                      // (full range cancels the dry bass)
             }
-            l = l * (1.0f - 0.45f * mix_) + wet[0] * mix_ * 0.95f;
-            r = r * (1.0f - 0.45f * mix_) + wet[1] * mix_ * 0.95f;
+            // X-Station: the chorus is a send, the dry sound stays at full level and the wet
+            // sound is added (measured: +0.8 dB at send 64, +2.4 dB at 127 on a saw).
+            l += wet[0] * mix_ * kChorusWet;
+            r += wet[1] * mix_ * kChorusWet;
         }
         else
         {
@@ -594,14 +709,15 @@ public:
                 fb_[c] = mpc::dsp::flushDenormal(x);
                 wet[c] = x;
             }
-            // Equal dry + wet at full mix gives the deepest notches.
-            l = l * (1.0f - 0.5f * mix_) + wet[0] * 0.5f * mix_;
-            r = r * (1.0f - 0.5f * mix_) + wet[1] * 0.5f * mix_;
+            // Send as well: dry kept, wet added (X-Station phaser at send 100: +4.6 dB on a saw).
+            l += wet[0] * mix_ * kPhaserWet;
+            r += wet[1] * mix_ * kPhaserWet;
         }
     }
 
 private:
     static constexpr int kStages = 6;
+    static constexpr float kChorusWet = 1.35f, kPhaserWet = 1.35f;
     HermiteDelay dl_[2];
     float sr_ = 44100.0f, phase_ = 0.0f, inc_ = 0.0f, mix_ = 0.0f, depth_ = 0.0f, fbk_ = 0.0f;
     float ap_[2][kStages] = {}, fb_[2] = {}, hp_[2] = {}, lp_[2] = {}, k_[2] = {};
@@ -637,7 +753,9 @@ public:
     {
         send_ = clamp(send / 127.0f, 0.0f, 1.0f);
         targetSamples_ = clamp(timeMs * 0.001f * sr_, 2.0f, (float)dl_[0].maxDelay() - 64.0f);
-        fb_ = clamp(feedback / 127.0f, 0.0f, 1.0f) * 0.97f;
+        // X-Station (measured with clicks, 2026-11-30): each repeat is exactly feedback/128 of
+        // the previous one (32 -> -12 dB, 64 -> -6 dB, 100 -> -2.2 dB), full bandwidth.
+        fb_ = clamp(feedback / 128.0f, 0.0f, 0.992f);
         width_ = clamp(width / 127.0f, 0.0f, 1.0f);
     }
     bool active() const { return send_ > 0.0f; }
@@ -654,15 +772,11 @@ public:
         // width 0: two mono echoes, width 1: full ping-pong
         float fbL = dL * (1.0f - width_) + dR * width_;
         float fbR = dR * (1.0f - width_) + dL * width_;
-        float x[2] = { in + fb_ * fbL, in * (1.0f - width_) + fb_ * fbR };
+        // Clean digital echo like the X-Station: the first echo is as loud as the dry sound at
+        // send 127 (both sides), the width only crosses the repeats between the sides.
+        const float x[2] = { in + fb_ * fbL, in + fb_ * fbR };
         for (int c = 0; c < 2; ++c)
-        {
-            lp_[c] += lpA_ * (x[c] - lp_[c]);
-            hp_[c] += hpA_ * (lp_[c] - hp_[c]);
-            float y = lp_[c] - hp_[c];
-            y = fastTanh(y * 0.8f) * 1.25f;   // gentle tape saturation, bounded
-            dl_[c].write(mpc::dsp::flushDenormal(y));
-        }
+            dl_[c].write(mpc::dsp::flushDenormal(clamp(x[c], -4.0f, 4.0f)));
         l += dL * send_;
         r += dR * send_;
     }
@@ -681,7 +795,7 @@ public:
     void prepare(double sr)
     {
         sr_ = (float)sr;
-        const float scale = sr_ / 44100.0f * 1.25f;   // room for the largest type
+        const float scale = sr_ / 44100.0f * 1.7f;    // room for the largest type
         for (int c = 0; c < 2; ++c)
         {
             for (int i = 0; i < kCombs; ++i) comb_[c][i].assign((size_t)((kCombLen[i] + kSpread * c) * scale) + 2, 0.0f);
@@ -704,7 +818,10 @@ public:
     // type 0..5 (Echo .. Great hall), send/decay 0..127
     void set(int type, float send, float decay)
     {
-        static const float kSize[6]   = { 0.32f, 0.48f, 0.68f, 0.82f, 1.0f, 1.2f };
+        // Sizes and decay fitted to the X-Station (click tests): -20 dB decay at Decay 90 of
+        // about 290 / 360 / 490 / 600 / 875 / 1420 ms for the six types, 376 ms .. 2 s over the
+        // Decay range for type 4.
+        static const float kSize[6]   = { 0.34f, 0.39f, 0.53f, 0.66f, 0.96f, 1.6f };
         static const float kPreMs[6]  = { 2.0f, 6.0f, 12.0f, 14.0f, 22.0f, 32.0f };
         static const float kDamp[6]   = { 0.45f, 0.35f, 0.25f, 0.3f, 0.22f, 0.18f };
         const int t = clamp(type, 0, 5);
@@ -717,7 +834,9 @@ public:
                 apLen_[c][i] = clamp((int)((kApLen[i] + kSpread * c) * size * sr_ / 44100.0f), 8, (int)ap_[c][i].size() - 1);
         }
         send_ = clamp(send / 127.0f, 0.0f, 1.0f);
-        fb_ = 0.70f + 0.28f * std::pow(clamp(decay / 127.0f, 0.0f, 1.0f), 0.8f);
+        fb_ = 0.837f + 0.13f * std::pow(clamp(decay / 127.0f, 0.0f, 1.0f), 1.07f);
+        static const float kTypeGain[6] = { 1.64f, 1.50f, 1.16f, 1.10f, 1.0f, 0.91f };   // wet level per type, vs the X-Station
+        typeGain_ = kTypeGain[t];
         damp_ = kDamp[t];
         preSamples_ = kPreMs[t] * 0.001f * sr_;
     }
@@ -756,8 +875,8 @@ public:
             }
             out[c] = acc;
         }
-        l += out[0] * send_ * 1.6f;
-        r += out[1] * send_ * 1.6f;
+        l += out[0] * send_ * 1.6f * typeGain_;
+        r += out[1] * send_ * 1.6f * typeGain_;
     }
 private:
     static constexpr int kSpread = 23;
@@ -767,7 +886,7 @@ private:
     int combPos_[2][kCombs] = {}, combLen_[2][kCombs] = {}, apPos_[2][kAps] = {}, apLen_[2][kAps] = {};
     float combLp_[2][kCombs] = {};
     HermiteDelay pre_;
-    float sr_ = 44100.0f, send_ = 0.0f, fb_ = 0.84f, damp_ = 0.25f, preSamples_ = 0.0f;
+    float sr_ = 44100.0f, send_ = 0.0f, fb_ = 0.84f, damp_ = 0.25f, preSamples_ = 0.0f, typeGain_ = 1.0f;
     float inHp_ = 0.0f, inLp_ = 0.0f, inHpA_ = 0.02f, inLpA_ = 0.7f;
 };
 
@@ -869,7 +988,8 @@ private:
 
 // Envelope knob (0..127) to time. Attack: 1 ms .. ~16 s to the top. Decay / release time
 // constant: 0.5 ms .. ~8 s (the sound is ~-60 dB after about 7 time constants).
-inline float envAttackMs(float v) { return 1.0f * std::exp2(clamp(v, 0.0f, 127.0f) * (14.0f / 127.0f)); }
+// Attack: x1.45 since 1.2.0 to match the X-Station (10-90 % rise: 17 ms at 32, 168 ms at 64, 1.6 s at 96).
+inline float envAttackMs(float v) { return 1.45f * std::exp2(clamp(v, 0.0f, 127.0f) * (14.0f / 127.0f)); }
 inline float envTauMs(float v)    { return 0.5f * std::exp2(clamp(v, 0.0f, 127.0f) * (14.0f / 127.0f)); }
 
 // Overdrive: a tanh saturator at the FILTER INPUT, as on the X-Station, so the filter (and
@@ -890,9 +1010,11 @@ struct Overdrive
         last = amount;
         const float a = clamp(amount, 0.0f, 127.0f) / 127.0f;
         on = a > 0.0f;
-        g = 1.0f + 15.0f * a * a;
-        // RMS of tanh(g*u) for u spread evenly over -1..1 is sqrt(1 - tanh(g)/g); a saw's is sqrt(1/3).
-        comp = std::sqrt((1.0f / 3.0f) / std::fmax(1.0f - std::tanh(g) / g, 1e-6f));
+        // Fitted to the X-Station (saw into the overdrive, 2026-11-30): 2nd harmonic at -12 dB
+        // at 64 (g ~ 2.8), a clean square at 127 (g ~ 60); output +1 dB / +2 dB on top of
+        // what the saturator itself adds (comp = make-up gain, no level matching).
+        g = std::pow(60.0f, a * a);
+        comp = std::pow(10.0f, 2.0f * a / 20.0f);
         wet = clamp(a * 10.0f, 0.0f, 1.0f);
     }
 };
@@ -930,7 +1052,8 @@ public:
     }
 private:
     // Transparent below ~0.5, rounds off towards +-2.
-    static float sat(float s) { return 2.0f * fastTanh(0.5f * s); }
+    static float sat(float s) { return kSatLevel * fastTanh(s * (1.0f / kSatLevel)); }
+    static constexpr float kSatLevel = 20.0f;   // headroom of the resonance (X-Station: up to ~+35 dB at full resonance)
     float sr_ = 44100.0f, k_ = 1.414f, a1_ = 1.0f, a2_ = 0.0f, a3_ = 0.0f, ic1_ = 0.0f, ic2_ = 0.0f;
 };
 
