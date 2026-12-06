@@ -126,6 +126,7 @@ constexpr int kOscStride = kO2Wave - kO1Wave;
 // pass-band loss of Q Normalise at full setting (dB), see updateVoice().
 constexpr float kReso24A1 = 1.75f, kReso24A2 = 1.35f, kReso24Curve = 3.4f;
 constexpr float kQNormDb = 14.8f;
+constexpr float kFmMaxCycles = 4.07f;   // FM index at level 127, in cycles (measured)
 // Distortion: signal level of one voice at full level (= kVoiceGain), the saturator's unit.
 constexpr float kDistRef = 0.28f;
 // Compressor reference: RMS of one full-level saw voice at the effects input (0.28 x 0.577), dB.
@@ -148,7 +149,7 @@ public:
         i.name = "Jamiro";
         i.vendor = "Yann";
         i.uniqueId = MPC_FOURCC('Y', 'A', 'U', 'p');   // == "uid" in plugin.json. Never change.
-        i.version = 1104;
+        i.version = 1400;
         i.isInstrument = true;
         i.numInputs = 0;
         i.numOutputs = 2;
@@ -347,6 +348,7 @@ public:
         delay_.prepare(sampleRate);
         reverb_.prepare(sampleRate);
         limiter_.prepare(sampleRate);
+        prepareDepth();
         dcR_ = std::exp(-kTwoPi * 5.0f / sr_);   // 5 Hz: below any note (C0 = 16 Hz)
         volume_.setTime(20.0f, sampleRate);
         volume_.snap(dbToGain(get(kVolume)));
@@ -371,6 +373,7 @@ public:
         eq_.reset(); eqR_.reset(); chorus_.reset(); delay_.reset(); reverb_.reset(); limiter_.reset();
         distOsL_.reset(); distOsR_.reset(); distActive_ = false;
         dcXL_ = dcYL_ = dcXR_ = dcYR_ = 0.0f;
+        resetDepth();
         panPhase_ = 0.0f; globalLfoPhase_[0] = globalLfoPhase_[1] = 0.0f;
         volume_.snap(dbToGain(get(kVolume)));
     }
@@ -483,8 +486,13 @@ private:
         for (int o = 0; o < 3; ++o) s.lvl[o] = get(kO1Lvl + o) / 127.0f;
         s.noise = get(kNoiseLvl) / 127.0f;
         s.ring = get(kRingLvl) / 127.0f;
-        s.fmLvl = get(kFmLvl) / 127.0f * 0.6f;
-        s.fmEnv = get(kFmEnv) / 64.0f * 0.9f;
+        // FM 2>3, measured on the X-Station (Beta 1.4.0, 2026-12-06): osc 2 phase-modulates
+        // osc 3 with an index that grows with the SQUARE of the FM level: 1.03 cycles
+        // (6.5 rad) at 64, 2.32 at 96, 4.07 at 127, the same on every note. The FM envelope
+        // adds to the level (in level units) before the square law. 1.3.x used 0.6 cycles at
+        // most, linear: FM sounds were 2 to 6 times too dull at high settings.
+        s.fmLvl = get(kFmLvl) / 127.0f;
+        s.fmEnv = get(kFmEnv) / 64.0f;
 
         s.ftype = getInt(kFType);
         s.slope = getInt(kFSlope);
@@ -494,7 +502,14 @@ private:
         odA_ = 1.0f - std::exp(-1.0f / (0.03f * sr_));
         s.qnorm = get(kQNorm) / 127.0f;
         s.keyTrack = get(kKeyTrack) / 127.0f;
-        s.fEnvOct = get(kFEnv) / 64.0f * 8.0f;
+        {
+            // Filter envelope depth, measured on the X-Station (Beta 1.4.0, LP on a saw, sustain
+            // 127): almost nothing below +16, +0.24 oct at +24, +1 at +32, +2.4 at +40, +3.7 at
+            // +48. A power law (|x|^3.23, 8.9 oct at full scale) fits it; 1.3.x was linear
+            // (4 oct at +32), which opened filters far too much on small settings (Legato Lead).
+            const float x = clamp(get(kFEnv) / 63.0f, -1.0f, 1.0f);
+            s.fEnvOct = (x < 0.0f ? -1.0f : 1.0f) * 8.9f * std::pow(std::fabs(x), 3.23f);
+        }
         {   // filter LFO depth: measured on the X-Station, +-0.06 octave at 10, +-0.47 at 30, ~+-2 at 63
             const float d = get(kFLfo);
             s.fLfoOct = (d < 0.0f ? -0.466f : 0.466f) * (d / 30.0f) * (d / 30.0f);
@@ -805,6 +820,10 @@ private:
             // (measured: two detuned saws start at full level; random phases made a slow,
             // hollow start of up to 200 ms, e.g. Angry Bass).
             for (int o = 0; o < 3; ++o) { v.osc[o].phase = U == 1 ? 0.0f : v.rng.nextFloat(); v.osc[o].n1 = v.osc[o].n2 = 0.0f; }
+            // With FM on, osc 3 starts 1/8 cycle after osc 2: measured on the X-Station (Beta
+            // 1.4.0), this phase gives its FM timbre (at FM 64 sine>sine, harmonics 4-5 at the
+            // fundamental's level instead of -30 dB).
+            if (s_.fmLvl > 0.0f || s_.fmEnv != 0.0f) v.osc[2].phase = wrapPhase(v.osc[1].phase + 0.125f);
             v.f1.reset(); v.f2.reset();
             v.odG = overdrive_.g; v.odC = overdrive_.comp; v.odW = overdrive_.wet; v.odActive = false; v.odFresh = true;
             v.odOs.reset();
@@ -999,7 +1018,10 @@ private:
                 v.dc[o] = s.wave[o] == kPulse ? -2.0f * d : 0.0f;
             }
         }
-        v.fmIndex = s.fmLvl + s.fmEnv * fmEnv;
+        {
+            const float l = clamp(s.fmLvl + s.fmEnv * fmEnv, 0.0f, 1.0f);
+            v.fmIndex = kFmMaxCycles * l * l;
+        }
         v.lvl[0] = clamp(s.lvl[0] + s.l1o1 * l1 + s.l2o1 * l2, 0.0f, 1.0f);
         v.lvl[1] = clamp(s.lvl[1] + s.l2o2 * l2, 0.0f, 1.0f);
         v.lvl[2] = clamp(s.lvl[2] + s.ado3 * fmEnv, 0.0f, 1.0f);
@@ -1056,7 +1078,13 @@ private:
             float a = 0.0f, b = 0.0f, c = 0.0f;
             if (need0) a = o0.render(s.wave[0], v.pw[0], 0.0f, v.rng, tables);
             if (need1) b = o1.render(s.wave[1], v.pw[1], 0.0f, v.rng, tables);
-            if (need2) c = o2.render(s.wave[2], v.pw[2], fmOn ? v.fmIndex * b : 0.0f, v.rng, tables);
+            // FM source: on the X-Station the modulator is smooth whatever osc 2's wave is
+            // (measured: a square on osc 2 modulates like a sine, never like a square; a square's
+            // jumps here gave hard, aliased, metallic tones from FM ~50 up). So FM always uses a
+            // sine at osc 2's phase; non-sine waves count 1.8x (fitted on the square>saw takes).
+            float fmSrc = 0.0f;
+            if (fmOn) fmSrc = mpc::dsp::WavetableSine::lookup(o1.phase) * (s.wave[1] == kSine ? 1.0f : 1.8f);
+            if (need2) c = o2.render(s.wave[2], v.pw[2], fmOn ? v.fmIndex * fmSrc : 0.0f, v.rng, tables);
 
             float mix = a * v.lvl[0] + b * v.lvl[1] + c * v.lvl[2] + (a - v.dc[0]) * (b - v.dc[1]) * (0.8f * s.ring);   // 0.8: X-Station ring level
             if (noise) mix += v.rng.nextBipolar() * s.noise;
@@ -1161,6 +1189,7 @@ private:
             reverb_.process(l, r);
             const float g = volume_.process();
             l = sanitize(l * g); r = sanitize(r * g);
+            processDepth(l, r);
             // DC blocker: narrow pulse waves (e.g. PW envelopes near -63) carry a large DC
             // offset; it would eat headroom, push the limiter on one side and thump when
             // notes start and stop. A 5 Hz high-pass removes it and leaves every note alone.
@@ -1171,6 +1200,64 @@ private:
             if (R) R[i] = flushDenormal(r);
         }
     }
+
+    // ------------------------------------------------------------------ depth (1.4.0)
+    // 1.4.0: the sound sat too far forward ("it jumps out of the speakers").
+    // A fixed "depth" stage pushes it a little back into the room:
+    //   - presence dip -4 dB around 2.8 kHz (the in-your-face zone),
+    //   - gentle high shelf -2.5 dB above 8 kHz (distance softens the top),
+    //   - +1.5 dB low shelf at 160 Hz (keeps the body when the top steps back),
+    //   - a few short, dark, cross-fed early reflections (7-29 ms, about -15 dB), each
+    //     on one side only: the ear hears a room around the sound without a reverb
+    //     tail, and mono patches get some width.
+    static constexpr int kErSize = 8192;                 // > 29 ms at 192 kHz
+    static constexpr int kErTaps = 6;
+    void prepareDepth()
+    {
+        depthWarm_.setCoeffs(mpc::dsp::BiquadCoeffs::lowShelf(sr_, 160.0f, 0.6f, 1.5f));
+        depthPres_.setCoeffs(mpc::dsp::BiquadCoeffs::peak(sr_, 2800.0f, 0.8f, -4.0f));
+        depthAir_.setCoeffs(mpc::dsp::BiquadCoeffs::highShelf(sr_, 8000.0f, 0.6f, -2.5f));
+        static const float ms[kErTaps] = {7.3f, 11.9f, 15.7f, 19.3f, 23.9f, 29.1f};
+        for (int t = 0; t < kErTaps; ++t)
+            erTap_[t] = std::min(kErSize - 1, (int)(ms[t] * 0.001f * sr_));
+        erLpA_ = 1.0f - std::exp(-kTwoPi * 3500.0f / sr_);   // dark reflections
+        resetDepth();
+    }
+    void resetDepth()
+    {
+        depthWarm_.reset(); depthPres_.reset(); depthAir_.reset();
+        for (int c = 0; c < 2; ++c) for (int i = 0; i < kErSize; ++i) erBuf_[c][i] = 0.0f;
+        erPos_ = 0; erLpL_ = erLpR_ = 0.0f;
+    }
+    void processDepth(float& l, float& r)
+    {
+        // EQ removed (2026-12-06): measured against the X-Station, the engine alone already has
+        // the machine's tonal balance (within 1 dB, 125 Hz-11 kHz); the depth EQ made the Beta
+        // 3-7 dB too dull above 1 kHz. Only the side reflections (width) are kept.
+        erBuf_[0][erPos_] = l; erBuf_[1][erPos_] = r;
+        // Each reflection lands on ONE side only (L: 7.3 / 19.3 / 23.9 ms, R: 11.9 / 15.7 /
+        // 29.1 ms), read from the opposite channel like a wall bounce. The two sides get
+        // different reflections, so even a mono patch gains width. Signs alternate on each
+        // side so the mono sum is not coloured much. Gains raised in 1.4.0 after listening
+        // on the MPC (first try was too subtle).
+        static const float gain[kErTaps] = {0.118f, -0.098f, 0.088f, -0.078f, 0.067f, -0.055f};
+        static const int side[kErTaps]   = {0, 1, 1, 0, 0, 1};   // 0 = left out, 1 = right out
+        float el = 0.0f, er = 0.0f;
+        for (int t = 0; t < kErTaps; ++t)
+        {
+            const int idx = (erPos_ - erTap_[t]) & (kErSize - 1);
+            if (side[t] == 0) el += gain[t] * erBuf_[1][idx];
+            else              er += gain[t] * erBuf_[0][idx];
+        }
+        erPos_ = (erPos_ + 1) & (kErSize - 1);
+        erLpL_ = flushDenormal(erLpL_ + erLpA_ * (el - erLpL_));
+        erLpR_ = flushDenormal(erLpR_ + erLpA_ * (er - erLpR_));
+        l += erLpL_; r += erLpR_;
+    }
+    mpc::dsp::StereoBiquad depthWarm_, depthPres_, depthAir_;
+    float erBuf_[2][kErSize] = {};
+    int erTap_[kErTaps] = {}, erPos_ = 0;
+    float erLpA_ = 0.3f, erLpL_ = 0.0f, erLpR_ = 0.0f;
 
     Voice voices_[kVoices];
     uint32_t ageCounter_ = 0;

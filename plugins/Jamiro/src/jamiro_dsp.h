@@ -969,9 +969,9 @@ public:
                 level_ = sustain_ + (level_ - sustain_) * decayCoef_;
                 if (level_ - sustain_ < 1e-4f) { level_ = sustain_; stage_ = 3; }
                 break;
-            case 3: // sustain
-                level_ = sustain_;
-                if (sustain_ <= 0.0f) { level_ = 0.0f; stage_ = 0; }
+            case 3: // sustain: glides to a new sustain value (no step when the knob moves)
+                level_ = sustain_ + (level_ - sustain_) * decayCoef_;
+                if (sustain_ <= 0.0f && level_ < 1e-4f) { level_ = 0.0f; stage_ = 0; }
                 break;
             case 4: // release
                 level_ *= releaseCoef_;
@@ -1028,19 +1028,21 @@ class ResoSVF
 public:
     enum Mode { kLP = 0, kBP = 1, kHP = 2 };
     void setSampleRate(double sr) { sr_ = (float)sr; }
-    void reset() { ic1_ = ic2_ = 0.0f; }
+    void reset() { ic1_ = ic2_ = 0.0f; snap_ = true; }
     // k = damping: 2 = very soft, 1.414 = Butterworth, 0 = self-oscillation edge.
-    void set(float hz, float k)
+    // Called at control rate (every `steps` samples). Beta 1.4.0: the new cutoff/damping are
+    // reached by a per-sample ramp instead of a jump, so fast envelope and LFO sweeps are
+    // smooth (no 16-sample staircase, no grain on plucks). The tan() stays at control rate.
+    void set(float hz, float k, int steps = 16)
     {
         hz = clamp(hz, 10.0f, 0.45f * sr_);
         const float g = std::tan(kPi * hz / sr_);
-        k_ = k;
-        a1_ = 1.0f / (1.0f + g * (g + k));
-        a2_ = g * a1_;
-        a3_ = g * a2_;
+        if (snap_ || steps <= 1) { g_ = g; k_ = k; ramp_ = 0; snap_ = false; coeffs(); return; }
+        dg_ = (g - g_) / (float)steps; dk_ = (k - k_) / (float)steps; ramp_ = steps;
     }
     float process(float x, int mode)
     {
+        if (ramp_ > 0) { g_ += dg_; k_ += dk_; --ramp_; coeffs(); }
         const float v3 = x - ic2_;
         const float v1 = a1_ * ic1_ + a2_ * v3;
         const float v2 = ic2_ + a2_ * ic1_ + a3_ * v3;
@@ -1054,7 +1056,10 @@ private:
     // Transparent below ~0.5, rounds off towards +-2.
     static float sat(float s) { return kSatLevel * fastTanh(s * (1.0f / kSatLevel)); }
     static constexpr float kSatLevel = 20.0f;   // headroom of the resonance (X-Station: up to ~+35 dB at full resonance)
-    float sr_ = 44100.0f, k_ = 1.414f, a1_ = 1.0f, a2_ = 0.0f, a3_ = 0.0f, ic1_ = 0.0f, ic2_ = 0.0f;
+    void coeffs() { a1_ = 1.0f / (1.0f + g_ * (g_ + k_)); a2_ = g_ * a1_; a3_ = g_ * a2_; }
+    float sr_ = 44100.0f, k_ = 1.414f, g_ = 0.0f, dg_ = 0.0f, dk_ = 0.0f;
+    float a1_ = 1.0f, a2_ = 0.0f, a3_ = 0.0f, ic1_ = 0.0f, ic2_ = 0.0f;
+    int ramp_ = 0; bool snap_ = true;
 };
 
 } // namespace jamiro

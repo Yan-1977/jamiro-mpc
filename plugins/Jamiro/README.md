@@ -191,6 +191,27 @@ HIIR de Laurent de Soras (licence WTFPL) ; les coefficients ont été calculés 
   affichent 0 au milieu au lieu de -1, et le son n'est plus décalé d'un demi-cran à cette
   position. Tous les réglages 0..127 et ± avancent par crans entiers, comme la X-Station.
   Les projets enregistrés gardent leurs valeurs.
+- 1.4.0 : nouvelle série de mesures sur une vraie X-Station (6 décembre 2026).
+  - **FM 2>3** recalée : l'indice de modulation croît comme le carré du réglage (1 cycle à 64,
+    4 cycles à 127, pareil sur toutes les notes), l'osc 3 démarre 1/8 de cycle après l'osc 2,
+    et le modulateur est toujours doux (sinus à la phase de l'osc 2), comme sur la machine. Avant,
+    la FM était 2 à 6 fois trop terne aux réglages forts, et un carré sur l'osc 2 donnait des
+    aigus durs et métalliques dès FM 50-60.
+  - **Enveloppe de filtre** recalée : presque rien sous +16, +1 octave à +32, +2,4 à +40, +3,7
+    à +48 (avant : 4 octaves dès +32). C'était le côté trop aigu et métallique de sons comme
+    « Legato Lead ».
+  - Le filtre suit les enveloppes et les LFO échantillon par échantillon (balayages plus lisses),
+    et le sustain glisse au lieu de sauter quand on tourne le bouton.
+  - Petit effet d'espace en sortie : 6 réflexions courtes et sombres, chacune d'un seul côté,
+    qui élargissent un peu l'image (même un son mono).
+  - Vérifiés fidèles à la machine : couleur générale (à ~1,5 dB de 250 Hz à 11 kHz), filtre
+    passe-haut avec et sans résonance, ring sur dent de scie / carré / triangle, distortion faible.
+  - Encore différents : FM avec un carré comme modulateur (la machine reste un peu plus
+    brillante), temps et formes des enveloppes (pas encore mesurés), Wobble Bass (overdrive +
+    forte résonance, compresseur réglé fort), chorus au maximum, niveau de plusieurs presets.
+  - **Attention : les projets existants qui utilisent la FM ou l'enveloppe de filtre sonnent
+    différemment** (filtres plus fermés sur les petits réglages d'enveloppe, FM plus riche).
+    Les paramètres, eux, n'ont pas changé : tout se recharge sans erreur.
 - Mêmes paramètres qu'en 1.0 : banques et projets se rechargent à l'identique.
 - CPU : un peu plus quand Overdrive ou Distortion sont au-dessus de 0 (rien de changé à 0).
 
