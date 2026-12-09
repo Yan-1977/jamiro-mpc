@@ -117,6 +117,9 @@ enum Param
     // 1.3.1: legato envelope trigger in Mono / Mono AG (program byte 80, bit 0 = amp, bit 1 = mod)
     kAmpRetrig,   // Auto (Mono yes, Mono AG no: the behaviour before 1.3.1) / Off / On
     kModRetrig,
+    // 1.4.1: a Pitch knob (like the pitch wheel, but it stays where it is left; adds to the wheel)
+    kPitch,       // -12..+12 semitones, smoothed so it glides without clicks
+    kPitchMode,   // Glide (continuous) / Semi (jumps by whole semitones, with a few ms of glide)
 
     kNumParams
 };
@@ -149,7 +152,7 @@ public:
         i.name = "Jamiro";
         i.vendor = "Yann";
         i.uniqueId = MPC_FOURCC('Y', 'A', 'U', 'p');   // == "uid" in plugin.json. Never change.
-        i.version = 1400;
+        i.version = 1410;
         i.isInstrument = true;
         i.numInputs = 0;
         i.numOutputs = 2;
@@ -298,6 +301,8 @@ public:
         addParam(u7("compratio", "Comp Ratio", 44.0f));
         addParam(choiceParam("ampretrig", "Amp Retrig", {"Auto", "Off", "On"}, 0));
         addParam(choiceParam("modretrig", "Mod Retrig", {"Auto", "Off", "On"}, 0));
+        addParam(floatParam("pitch", "Pitch", -12.0f, 12.0f, 0.0f, "st", 2));
+        addParam(choiceParam("pitchmode", "Pitch Mode", {"Glide", "Semi"}, 0));
 
         if (numParams() != kNumParams) mpc::log("Jamiro: parameter count mismatch (%d vs %d)", numParams(), (int)kNumParams);
 
@@ -333,6 +338,26 @@ public:
         // Build lookup tables now, not on the audio thread.
         (void)WaveTables::instance();
         (void)WavetableSine::lookup(0.0f);
+    }
+
+    // Pitch knob value actually played. A Q-Link moves in steps of about 0.19 semitone, so it
+    // cannot land exactly on a whole semitone: within 0.12 of one, the knob snaps to it (Glide),
+    // and Semi rounds to the nearest semitone. The screen shows the same value.
+    static float pitchValue(float plain, bool semi)
+    {
+        const float p = clamp(plain, -12.0f, 12.0f), r = std::round(p);
+        return (semi || std::fabs(p - r) < 0.12f) ? r : p;
+    }
+
+    bool formatValue(int index, float plainValue, std::string& out) override
+    {
+        if (index != kPitch) return false;
+        const float v = pitchValue(plainValue, getInt(kPitchMode) == 1);
+        char buf[32];
+        if (v == std::round(v)) std::snprintf(buf, sizeof(buf), "%+d st", (int)v);
+        else std::snprintf(buf, sizeof(buf), "%+.2f st", (double)v);
+        out = (v == 0.0f) ? std::string("0 st") : std::string(buf);
+        return true;
     }
 
     void prepare(double sampleRate, int /*maxBlockSize*/) override
@@ -405,6 +430,8 @@ private:
         int note = -1;
         uint32_t age = 0;
         float vel = 1.0f, detune = 0.0f, pitch = 60.0f, pitchTarget = 60.0f;
+        float uniPos = 0.0f;   // place in the unison stack, -1..+1 (detune = uniPos x Uni Detune, live)
+        float knob = 0.0f;   // smoothed Pitch knob, semitones
         float drift = 0.0f, driftTarget = 0.0f;
         int driftCount = 0, ctr = 0;
         Osc osc[3];
@@ -430,6 +457,7 @@ private:
         int l1wave = 1, l2wave = 1, arpMode = 0, arpOct = 1;
         bool sync = false, l1key = false, l2key = false, arpOn = false, arpLatch = false;
         float uniDetune = 0, drift = 0, portaCoef = 1.0f, bendRange = 2.0f;
+        float pitchKnob = 0.0f, pitchCoef = 1.0f;   // Pitch knob target (semitones), glide per control tick
         int ampRetrig = 0, modRetrig = 0;
         float semi[3] = {0, 0, 0}, lfoSemis[3] = {0, 0, 0}, envSemis[3] = {0, 0, 0};
         float pwPos[3] = {0, 0, 0}, pwLfo[3] = {0, 0, 0}, pwEnv[3] = {0, 0, 0};
@@ -458,7 +486,12 @@ private:
         if ((oldMode <= 1) != (s.mode <= 1) || (s.mode <= 1 && oldUnison != s.unison))
             voiceLayoutChanged();
         s.uniDetune = get(kUniDetune) / 127.0f * 0.5f;      // semitones at the outer voices
-        s.drift = get(kDrift) / 127.0f * 0.35f;
+        {
+            // 1.4.1: up to 0.7 semitone at full (was 0.35; 1.0 was too strong), squared curve so low
+            // settings stay subtle.
+            const float d = get(kDrift) / 127.0f;
+            s.drift = d * d * 0.7f;
+        }
         const float porta = get(kPorta);
         if (porta <= 0.0f) s.portaCoef = 1.0f;
         else
@@ -470,6 +503,13 @@ private:
             s.portaCoef = 1.0f - std::exp(-(float)kCtrl / (ms * 0.001f * sr_));
         }
         s.bendRange = get(kBendRange);
+        {
+            // Pitch knob: Glide follows the knob with a 60 ms lag (smooth even when the Q-Link moves
+            // in steps); Semi rounds to whole semitones and glides 6 ms so each jump does not click.
+            const bool semi = getInt(kPitchMode) == 1;
+            s.pitchKnob = pitchValue(get(kPitch), semi);
+            s.pitchCoef = 1.0f - std::exp(-(float)kCtrl / ((semi ? 0.006f : 0.06f) * sr_));
+        }
         s.ampRetrig = getInt(kAmpRetrig); s.modRetrig = getInt(kModRetrig);
         s.sync = getBool(kSync);
         for (int o = 0; o < 3; ++o)
@@ -798,9 +838,10 @@ private:
         v.active = true; v.gate = true; v.sustained = false;
         v.note = note; v.age = ++ageCounter_;
         v.vel = (float)vel / 127.0f;
-        v.detune = U > 1 ? ((float)k / (float)(U - 1) * 2.0f - 1.0f) * s_.uniDetune : 0.0f;
+        v.uniPos = U > 1 ? ((float)k / (float)(U - 1) * 2.0f - 1.0f) : 0.0f;
+        v.detune = v.uniPos * s_.uniDetune;
         v.pitchTarget = (float)note;
-        if (!wasActive) v.pitch = glideFrom >= 0 ? (float)glideFrom : (float)note;
+        if (!wasActive) { v.pitch = glideFrom >= 0 ? (float)glideFrom : (float)note; v.knob = s_.pitchKnob; }
         else if (glideFrom < 0) v.pitch = (float)note;
         v.ampVel = velocityGain(s_.aVel, v.vel);
         v.modVel = velocityGain(s_.mVel, v.vel);
@@ -996,7 +1037,9 @@ private:
         const float fmEnv = v.fm.tick(kCtrl);
         const float wheel = controllers_.modWheel(), at = controllers_.aftertouch();
 
-        const float base = v.pitch + v.detune + v.drift + controllers_.pitchBend() * s.bendRange;
+        v.knob += (s.pitchKnob - v.knob) * s.pitchCoef;
+        v.detune = v.uniPos * s.uniDetune;   // 1.4.1: follows the Uni Detune knob while the note is held
+        const float base = v.pitch + v.detune + v.drift + v.knob + controllers_.pitchBend() * s.bendRange;
         const float vib = l1 * (s.mwVibSemis * wheel + s.atVibSemis * at);
         for (int o = 0; o < 3; ++o)
         {

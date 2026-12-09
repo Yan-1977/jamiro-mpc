@@ -212,6 +212,21 @@ HIIR de Laurent de Soras (licence WTFPL) ; les coefficients ont été calculés 
   - **Attention : les projets existants qui utilisent la FM ou l'enveloppe de filtre sonnent
     différemment** (filtres plus fermés sur les petits réglages d'enveloppe, FM plus riche).
     Les paramètres, eux, n'ont pas changé : tout se recharge sans erreur.
+- 1.4.1 : nouvelle disposition des pages, façon X-Station, et un bouton Pitch.
+  - **Touche OSC** : un appui passe de OSC 1 à OSC 2 puis OSC 3 (comme la touche OSCILLATOR
+    de la X-Station). Chaque page a la même disposition : Wave, Octave, Semi, Cent / LFO1,
+    ModEnv, PW LFO2, Level / PW, PW Env, puis VCO Drift (OSC 1), Noise et Ring (OSC 2) ou
+    Osc Sync (OSC 3). OSC 1 a aussi Voice Mode, Unison, Uni Detune et Portamento ; OSC 3 la FM.
+  - **Bouton Pitch** (page LFO/ARP) : -12 à +12 demi-tons, comme la molette de pitch mais il
+    reste où on le laisse, et s'ajoute à la molette. À côté, GLIDE (continu, glisse en 60 ms)
+    ou SEMI (saute de demi-ton en demi-ton), au toucher. Près d'un demi-ton entier, il s'y cale.
+  - **FILT/ENV** : Filt LFO2 rejoint la ligne 2 ; Filter Type (LP/BP/HP) et Slope (12/24 dB)
+    sont l'un au-dessus de l'autre, au toucher seulement.
+  - Amp Velo et AT Filter passent sur FX MENU ; MW Filt LFO sur MIXER.
+  - Uni Detune agit tout de suite sur les notes tenues (avant : seulement à la note suivante).
+  - VCO Drift plus marqué (jusqu'à 0,7 demi-ton, courbe douce sur les petits réglages).
+  - Deux nouveaux réglages ajoutés en fin de liste (Pitch, Pitch Mode) : les projets et les
+    sons enregistrés gardent leurs valeurs.
 - Mêmes paramètres qu'en 1.0 : banques et projets se rechargent à l'identique.
 - CPU : un peu plus quand Overdrive ou Distortion sont au-dessus de 0 (rien de changé à 0).
 

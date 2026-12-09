@@ -26,7 +26,18 @@ COLOUR = "ff5848ad"
 ROW_Y = (45, 196, 346, 497)   # top of each control row in the generated 4 x 4 grid
 # Short captions that fit inside the segment buttons (the full names stay in the value text).
 # Pages shown as a second page of another function key: {page: parent page}.
-SUB_PAGES = {"LFO MENU": "LFO/ARP", "FX MENU": "FX"}
+SUB_PAGES = {"LFO MENU": "LFO/ARP", "FX MENU": "FX", "OSC 2": "OSC 1", "OSC 3": "OSC 1"}
+
+# Small touch-only switches (no Q-Link of their own): {page: [(switch, vertical, "x y w h")]}.
+# vertical: the buttons sit one above the other; otherwise side by side.
+SMALL_SWITCHES = {
+    # ARP row: Arp Gate, Arp Latch, Pitch, GLIDE/SEMI (stacked), Mod Velo
+    "LFO/ARP": [("Pitch Mode", True, "829 507 122 87")],
+    # FILT/ENV row 2, 4th place: filter type above slope, touch only
+    "FILT/ENV": [("Filter Type", False, "983 204 278 44"), ("Slope", False, "983 252 278 44")],
+}
+# Controls moved sideways to make room: {page: {control: new x}}.
+MOVE_X = {"LFO/ARP": {"Arp Gate": 13, "Arp Latch": 288, "Pitch": 561, "Mod Velo": 989}}
 
 SHORT_CAPTIONS = {
     "Filter Type": ["LP", "BP", "HP"],
@@ -43,6 +54,7 @@ SHORT_CAPTIONS = {
     "LFO2 Common": ["OFF", "ON"],
     "Amp Retrig": ["AUTO", "OFF", "ON"],
     "Mod Retrig": ["AUTO", "OFF", "ON"],
+    "Pitch Mode": ["GLIDE", "SEMI"],
 }
 
 
@@ -150,6 +162,52 @@ def main():
             bd[state] = {"version": 1, "colour": COLOUR, "image": image}
         # Q-Link groups are ROWS: the focus rectangle wraps one row of four controls.
         tab["qlinkBoundsData"] = ["13 %d 1254 121" % (y - 7) for y in ROW_Y]
+    # Small touch-only switches (no Q-Link of their own), see SMALL_SWITCHES / MOVE_X.
+    params_path = os.path.join(PROJECT, "build", "params.json")
+    defs = {d["key"]: d for d in tui["pageData"]["componentDefinitions"]["localComponentDefinitions"]}
+    pindex = {}
+    if os.path.exists(params_path):
+        with open(params_path, encoding="utf-8") as f:
+            pj = json.load(f)
+        pindex = {p["name"]: p["index"] for p in (pj.get("parameters") or pj.get("params"))}
+
+    def small_def(switch, vertical):
+        key = "radio_" + caption_key(switch)
+        small_key = key + ("_vsmall" if vertical else "_small")
+        if key not in defs:
+            return None
+        if small_key not in defs:
+            clone = json.loads(json.dumps(defs[key]))
+            clone["key"] = small_key
+            kids = clone["value"]["componentsData"]
+            kids[:] = [c for c in kids if c["componentData"]["type"] == "Button"]
+            for i, c in enumerate(kids):
+                x, _, w, h = c["bounds"]["bounds"].split()
+                if vertical:   # buttons one above the other, from the top-left corner
+                    c["bounds"]["bounds"] = "0 %d %s %s" % (i * (int(h) + 7), w, h)
+                else:          # buttons side by side, as in the full switch
+                    c["bounds"]["bounds"] = "%s 2 %s %s" % (x, w, h)
+            clone["value"]["actions"] = []
+            tui["pageData"]["componentDefinitions"]["localComponentDefinitions"].append(clone)
+            defs[small_key] = clone
+        return small_key
+
+    for tab in tui["pageData"]["tabs"]:
+        comps = tab["componentDefinition"]["componentsData"]
+        for name, x in MOVE_X.get(tab["tabName"], {}).items():
+            k = next(c for c in comps if c["componentData"]["name"] == name)
+            _, y, w, h = k["bounds"]["bounds"].split()
+            k["bounds"]["bounds"] = "%d %s %s %s" % (x, y, w, h)
+        for switch, vertical, bounds in SMALL_SWITCHES.get(tab["tabName"], []):
+            small_key = small_def(switch, vertical)
+            if small_key is None or switch not in pindex:
+                print("make_skin: WARNING: no small switch for", switch); continue
+            comps.append({"version": 2,
+                          "componentData": {"version": 1, "name": switch + " (small)", "type": small_key,
+                                            "data": {"version": 1, "handleName": "Data"}},
+                          "handle remapping": {"version": 1, "map": [{"key": "Data", "value": "Parameter %d" % pindex[switch]}]},
+                          "bounds": {"version": 1, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Hide",
+                                     "whenVisible": "Always", "boundsType": "Absolute", "bounds": bounds}})
     # Sub-pages: a page listed in SUB_PAGES sits on its parent's function key and is reached
     # by pressing that key again (the MPC has six function keys).
     tabs = tui["pageData"]["tabs"]

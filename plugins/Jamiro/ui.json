@@ -11,7 +11,7 @@
   },
   "pages": [
     {
-      "name": "OSC 1-2",
+      "name": "OSC 1",
       "controls": [
         {
           "param": "O1 Wave",
@@ -34,16 +34,6 @@
           "polarity": "bipolar"
         },
         {
-          "param": "O1 PW",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "O1 PW LFO2",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
           "param": "O1 LFO1",
           "widget": "knob",
           "polarity": "bipolar"
@@ -54,106 +44,18 @@
           "polarity": "bipolar"
         },
         {
-          "param": "O2 Wave",
-          "widget": "slider",
-          "overlay": "menu"
-        },
-        {
-          "param": "O2 Octave",
+          "param": "O1 PW LFO2",
           "widget": "knob",
           "polarity": "bipolar"
         },
         {
-          "param": "O2 Semi",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "O2 Cent",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "O2 PW",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "O2 PW LFO2",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "O2 LFO1",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "O2 ModEnv",
-          "widget": "knob",
-          "polarity": "bipolar"
-        }
-      ]
-    },
-    {
-      "name": "OSC 3",
-      "controls": [
-        {
-          "param": "O3 Wave",
-          "widget": "slider",
-          "overlay": "menu"
-        },
-        {
-          "param": "O3 Octave",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "O3 Semi",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "O3 Cent",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "O3 PW",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "O3 PW LFO2",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "O3 LFO1",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "O3 ModEnv",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "FM 2>3 Lvl",
+          "param": "Osc1 Level",
           "widget": "knob"
         },
         {
-          "param": "FM Env Amt",
+          "param": "O1 PW",
           "widget": "knob",
           "polarity": "bipolar"
-        },
-        {
-          "param": "FM Attack",
-          "widget": "fader"
-        },
-        {
-          "param": "FM Decay",
-          "widget": "fader"
         },
         {
           "param": "O1 PW Env",
@@ -161,56 +63,11 @@
           "polarity": "bipolar"
         },
         {
-          "param": "O2 PW Env",
-          "widget": "knob",
-          "polarity": "bipolar"
+          "widget": "empty"
         },
         {
-          "param": "O3 PW Env",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "Osc Sync",
-          "widget": "switch"
-        }
-      ]
-    },
-    {
-      "name": "MIXER",
-      "controls": [
-        {
-          "param": "Osc1 Level",
-          "widget": "fader"
-        },
-        {
-          "param": "Osc2 Level",
-          "widget": "fader"
-        },
-        {
-          "param": "Osc3 Level",
-          "widget": "fader"
-        },
-        {
-          "param": "Noise Level",
-          "widget": "fader"
-        },
-        {
-          "param": "Ring Level",
-          "widget": "fader"
-        },
-        {
-          "param": "Mix Level",
-          "widget": "fader"
-        },
-        {
-          "param": "Volume",
-          "widget": "fader"
-        },
-        {
-          "param": "Pan",
-          "widget": "knob",
-          "polarity": "bipolar"
+          "param": "VCO Drift",
+          "widget": "knob"
         },
         {
           "param": "Voice Mode",
@@ -227,96 +84,6 @@
         {
           "param": "Portamento",
           "widget": "knob"
-        },
-        {
-          "param": "MW Vibrato",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "MW Filter",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "AT Filter",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "Bend Range",
-          "widget": "knob"
-        }
-      ]
-    },
-    {
-      "name": "FILT/ENV",
-      "controls": [
-        {
-          "param": "Cutoff",
-          "widget": "knob"
-        },
-        {
-          "param": "Resonance",
-          "widget": "knob"
-        },
-        {
-          "param": "Overdrive",
-          "widget": "knob"
-        },
-        {
-          "param": "Key Track",
-          "widget": "knob"
-        },
-        {
-          "param": "Filt Env",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "Filt LFO2",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
-          "param": "Filter Type",
-          "widget": "switch"
-        },
-        {
-          "param": "Slope",
-          "widget": "switch"
-        },
-        {
-          "param": "Mod Attack",
-          "widget": "fader"
-        },
-        {
-          "param": "Mod Decay",
-          "widget": "fader"
-        },
-        {
-          "param": "Mod Sustain",
-          "widget": "fader"
-        },
-        {
-          "param": "Mod Release",
-          "widget": "fader"
-        },
-        {
-          "param": "Amp Attack",
-          "widget": "fader"
-        },
-        {
-          "param": "Amp Decay",
-          "widget": "fader"
-        },
-        {
-          "param": "Amp Sustain",
-          "widget": "fader"
-        },
-        {
-          "param": "Amp Release",
-          "widget": "fader"
         }
       ]
     },
@@ -386,7 +153,7 @@
           "widget": "switch"
         },
         {
-          "param": "Amp Velo",
+          "param": "Pitch",
           "widget": "knob",
           "polarity": "bipolar"
         },
@@ -394,6 +161,150 @@
           "param": "Mod Velo",
           "widget": "knob",
           "polarity": "bipolar"
+        }
+      ]
+    },
+    {
+      "name": "FILT/ENV",
+      "controls": [
+        {
+          "param": "Cutoff",
+          "widget": "knob"
+        },
+        {
+          "param": "Resonance",
+          "widget": "knob"
+        },
+        {
+          "param": "Overdrive",
+          "widget": "knob"
+        },
+        {
+          "param": "Key Track",
+          "widget": "knob"
+        },
+        {
+          "param": "Filt Env",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "Filt Velo",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "Filt LFO2",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "widget": "empty"
+        },
+        {
+          "param": "Mod Attack",
+          "widget": "fader"
+        },
+        {
+          "param": "Mod Decay",
+          "widget": "fader"
+        },
+        {
+          "param": "Mod Sustain",
+          "widget": "fader"
+        },
+        {
+          "param": "Mod Release",
+          "widget": "fader"
+        },
+        {
+          "param": "Amp Attack",
+          "widget": "fader"
+        },
+        {
+          "param": "Amp Decay",
+          "widget": "fader"
+        },
+        {
+          "param": "Amp Sustain",
+          "widget": "fader"
+        },
+        {
+          "param": "Amp Release",
+          "widget": "fader"
+        }
+      ]
+    },
+    {
+      "name": "MIXER",
+      "controls": [
+        {
+          "param": "Osc1 Level",
+          "widget": "fader"
+        },
+        {
+          "param": "Osc2 Level",
+          "widget": "fader"
+        },
+        {
+          "param": "Osc3 Level",
+          "widget": "fader"
+        },
+        {
+          "param": "Noise Level",
+          "widget": "fader"
+        },
+        {
+          "param": "Ring Level",
+          "widget": "fader"
+        },
+        {
+          "param": "Mix Level",
+          "widget": "fader"
+        },
+        {
+          "param": "Volume",
+          "widget": "fader"
+        },
+        {
+          "param": "Pan",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "Voice Mode",
+          "widget": "switch"
+        },
+        {
+          "param": "Unison",
+          "widget": "knob"
+        },
+        {
+          "param": "Uni Detune",
+          "widget": "knob"
+        },
+        {
+          "param": "Portamento",
+          "widget": "knob"
+        },
+        {
+          "param": "MW Vibrato",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "MW Filter",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "MW Filt LFO",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "Bend Range",
+          "widget": "knob"
         }
       ]
     },
@@ -486,8 +397,8 @@
           "widget": "switch"
         },
         {
-          "param": "LFO1 Common",
-          "widget": "switch"
+          "param": "LFO1 Phase",
+          "widget": "knob"
         },
         {
           "param": "LFO2 KeySync",
@@ -502,26 +413,32 @@
           "widget": "switch"
         },
         {
-          "param": "LFO2 Common",
-          "widget": "switch"
-        },
-        {
-          "param": "LFO1 Phase",
-          "widget": "knob"
-        },
-        {
-          "param": "LFO1 Velo",
-          "widget": "knob",
-          "polarity": "bipolar"
-        },
-        {
           "param": "LFO2 Phase",
           "widget": "knob"
         },
         {
-          "param": "LFO2 Velo",
-          "widget": "knob",
-          "polarity": "bipolar"
+          "widget": "empty"
+        },
+        {
+          "widget": "empty"
+        },
+        {
+          "widget": "empty"
+        },
+        {
+          "widget": "empty"
+        },
+        {
+          "widget": "empty"
+        },
+        {
+          "widget": "empty"
+        },
+        {
+          "widget": "empty"
+        },
+        {
+          "widget": "empty"
         }
       ]
     },
@@ -571,6 +488,186 @@
         {
           "param": "Mod Retrig",
           "widget": "switch"
+        },
+        {
+          "param": "Amp Velo",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "AT Filter",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "LFO1 Common",
+          "widget": "switch"
+        },
+        {
+          "param": "LFO1 Velo",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "LFO2 Common",
+          "widget": "switch"
+        },
+        {
+          "param": "LFO2 Velo",
+          "widget": "knob",
+          "polarity": "bipolar"
+        }
+      ]
+    },
+    {
+      "name": "OSC 2",
+      "controls": [
+        {
+          "param": "O2 Wave",
+          "widget": "slider",
+          "overlay": "menu"
+        },
+        {
+          "param": "O2 Octave",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "O2 Semi",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "O2 Cent",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "O2 LFO1",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "O2 ModEnv",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "O2 PW LFO2",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "Osc2 Level",
+          "widget": "knob"
+        },
+        {
+          "param": "O2 PW",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "O2 PW Env",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "Noise Level",
+          "widget": "knob"
+        },
+        {
+          "param": "Ring Level",
+          "widget": "knob"
+        },
+        {
+          "widget": "empty"
+        },
+        {
+          "widget": "empty"
+        },
+        {
+          "widget": "empty"
+        },
+        {
+          "widget": "empty"
+        }
+      ]
+    },
+    {
+      "name": "OSC 3",
+      "controls": [
+        {
+          "param": "O3 Wave",
+          "widget": "slider",
+          "overlay": "menu"
+        },
+        {
+          "param": "O3 Octave",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "O3 Semi",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "O3 Cent",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "O3 LFO1",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "O3 ModEnv",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "O3 PW LFO2",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "Osc3 Level",
+          "widget": "knob"
+        },
+        {
+          "param": "O3 PW",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "O3 PW Env",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "Osc Sync",
+          "widget": "switch"
+        },
+        {
+          "widget": "empty"
+        },
+        {
+          "param": "FM 2>3 Lvl",
+          "widget": "knob"
+        },
+        {
+          "param": "FM Env Amt",
+          "widget": "knob",
+          "polarity": "bipolar"
+        },
+        {
+          "param": "FM Attack",
+          "widget": "fader"
+        },
+        {
+          "param": "FM Decay",
+          "widget": "fader"
         }
       ]
     }
