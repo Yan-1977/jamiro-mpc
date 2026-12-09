@@ -39,7 +39,7 @@
           "polarity": "bipolar"
         },
         {
-          "param": "O1 ModEnv",
+          "param": "O1 PW",
           "widget": "knob",
           "polarity": "bipolar"
         },
@@ -53,7 +53,7 @@
           "widget": "knob"
         },
         {
-          "param": "O1 PW",
+          "param": "O1 ModEnv",
           "widget": "knob",
           "polarity": "bipolar"
         },
@@ -548,7 +548,7 @@
           "polarity": "bipolar"
         },
         {
-          "param": "O2 ModEnv",
+          "param": "O2 PW",
           "widget": "knob",
           "polarity": "bipolar"
         },
@@ -562,7 +562,7 @@
           "widget": "knob"
         },
         {
-          "param": "O2 PW",
+          "param": "O2 ModEnv",
           "widget": "knob",
           "polarity": "bipolar"
         },
@@ -622,7 +622,7 @@
           "polarity": "bipolar"
         },
         {
-          "param": "O3 ModEnv",
+          "param": "O3 PW",
           "widget": "knob",
           "polarity": "bipolar"
         },
@@ -636,7 +636,7 @@
           "widget": "knob"
         },
         {
-          "param": "O3 PW",
+          "param": "O3 ModEnv",
           "widget": "knob",
           "polarity": "bipolar"
         },
