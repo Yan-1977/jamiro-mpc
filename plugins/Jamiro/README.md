@@ -227,6 +227,20 @@ HIIR de Laurent de Soras (licence WTFPL) ; les coefficients ont été calculés 
   - VCO Drift plus marqué (jusqu'à 0,7 demi-ton, courbe douce sur les petits réglages).
   - Deux nouveaux réglages ajoutés en fin de liste (Pitch, Pitch Mode) : les projets et les
     sons enregistrés gardent leurs valeurs.
+- 1.4.2 : finitions de qualité, rien d'ajouté (même réglages, mêmes pages, mêmes formes d'onde).
+  - **Synchro** : le redémarrage de l'oscillateur 2 est maintenant anti-repliement (polyBLEP sur
+    chaque saut, au bon instant) : moins de sifflements quand on balaie la synchro dans les aigus.
+    Avec Osc Sync, les oscillateurs sonnent un échantillon plus tard (22 µs).
+  - **FM 2>3** : l'anti-repliement des fronts de la dent de scie et du carré suit la vraie vitesse
+    de la phase modulée : la FM forte est bien moins métallique sur ces formes d'onde (environ
+    -15 dB de repliement). Avec une sinusoïde comme porteuse, rien ne change.
+  - **Modulations** : hauteur, PW, niveaux des oscillateurs et index de FM glissent d'un point de
+    contrôle au suivant à chaque échantillon au lieu d'avancer par paliers de 16 (plus de grain
+    sur les LFO rapides et les enveloppes de modulation). Le filtre garde sa rampe.
+  - **DC** : un passe-haut à ~4 Hz par voix retire le DC des pulses étroits avant l'overdrive et
+    le filtre. Les sons qui mêlent pulse étroit et overdrive changent un peu (overdrive symétrique,
+    plus de marge, jusqu'à +4 dB sur Bright Lead).
+  - **Compresseur** : log et puissance remplacés par des versions rapides (écart < 0,01 dB).
 - Mêmes paramètres qu'en 1.0 : banques et projets se rechargent à l'identique.
 - CPU : un peu plus quand Overdrive ou Distortion sont au-dessus de 0 (rien de changé à 0).
 

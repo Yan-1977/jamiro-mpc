@@ -323,6 +323,26 @@ private:
     float data_[kTables][2][kLevels][kSize + 1];
 };
 
+// 1.4.2: fast log2 / exp2 for the compressor (least-squares fits; log2 error 1e-4, exp2 relative
+// error 1.1e-4, i.e. about 0.001 dB)
+inline float fastLog2(float x)          // x > 0
+{
+    union { float f; uint32_t i; } u = { x };
+    const float e = (float)(int)((u.i >> 23) & 255u) - 127.0f;
+    u.i = (u.i & 0x007FFFFFu) | 0x3F800000u;
+    const float m = u.f;
+    return e + ((((-0.080010877f * m + 0.635511116f) * m - 2.099402279f) * m + 4.049616891f) * m - 2.505614661f);
+}
+inline float fastExp2(float x)
+{
+    x = x < -126.0f ? -126.0f : (x > 126.0f ? 126.0f : x);
+    const float fl = std::floor(x), f = x - fl;
+    const float p = ((0.079085701f * f + 0.224516344f) * f + 0.696390547f) * f + 0.999896691f;
+    union { float f; uint32_t i; } u;
+    u.i = (uint32_t)((int)fl + 127) << 23;
+    return u.f * p;
+}
+
 inline float polyBlep(float t, float dt)
 {
     if (t < dt) { t /= dt; return t + t - t * t - 1.0f; }
@@ -347,6 +367,7 @@ struct Osc
     int tableLevel = 0;           // band-limit level for the table waves (set with inc)
     float bright = 0.0f;          // table waves: 1 = attack colour .. 0 = body (fades per note)
     bool wrapped = false;
+    float lastT = 0.0f;           // 1.4.2: last read phase (FM: the real speed of the modulated phase)
 
     // Advance one sample. Returns true if the phase wrapped (for hard sync).
     void advance() { phase += inc; wrapped = false; if (phase >= 1.0f) { phase -= 1.0f; wrapped = true; } }
@@ -360,8 +381,18 @@ struct Osc
     // up at -6 dB (sine and triangle cancel out). For the pulse, the same d sets the duty cycle.
     float render(int wave, float pw, float pm, mpc::dsp::Xorshift32& rng, const WaveTables& tables)
     {
-        const float dt = inc < 1e-6f ? 1e-6f : (inc > 0.45f ? 0.45f : inc);
+        float dt = inc < 1e-6f ? 1e-6f : (inc > 0.45f ? 0.45f : inc);
         const float t = pm == 0.0f ? phase : wrapPhase(phase + pm);
+        // 1.4.2: under FM the phase does not move by `inc` per sample: it races and slows down
+        // (and runs backwards at high index). The anti-aliasing of the saw and pulse edges now
+        // uses that real step, so strong FM no longer folds back as metallic noise.
+        if (pm != 0.0f)
+        {
+            float st = t - lastT; st -= std::floor(st + 0.5f);       // step, -0.5..0.5 cycle
+            st = std::fabs(st);
+            dt = st < 1e-6f ? 1e-6f : (st > 0.45f ? 0.45f : st);
+        }
+        lastT = t;
         const float apw = std::fabs(pw);                        // PW value / 64
         const float d = apw > 0.98f ? 0.5f : 0.5f * apw;        // 32 -> quarter cycle, 63 -> half (octave)
         if ((wave != kPulse && wave < kWhite) || wave >= kFirstTable)
@@ -404,6 +435,81 @@ struct Osc
             }
             default: return 0.0f;
         }
+    }
+
+    // 1.4.2: the plain (not band-limited) value of the wave at phase t, with its pulse width:
+    // the size of the jump a hard-sync restart makes, for its anti-aliasing correction.
+    float naive(int wave, float pw, float t, const WaveTables& tables) const
+    {
+        const float apw = std::fabs(pw);
+        const float d = apw > 0.98f ? 0.5f : 0.5f * apw;
+        if (wave == kPulse) { const float duty = 0.5f - d; return duty < 0.001f ? 0.0f : (t < duty ? 1.0f : -1.0f); }
+        auto w = [&](float u) -> float
+        {
+            switch (wave)
+            {
+                case kSine: return mpc::dsp::WavetableSine::lookup(u);
+                case kTriangle: return 1.288f * (1.0f - 4.0f * std::fabs(u - 0.5f));
+                case kSaw: return 2.0f * u - 1.0f;
+                default: return periodic(wave, u, 0.0f, tables);
+            }
+        };
+        const float y = w(t);
+        if (d < 0.001f) return y;
+        float t2 = t + d; if (t2 >= 1.0f) t2 -= 1.0f;
+        return 0.5f * (y + w(t2));
+    }
+
+    // 1.4.2: osc 2 under hard sync. Every jump of the wave between the previous sample and this
+    // one (its own edges and the restart) is rounded off at its exact time (polyBLEP over two
+    // samples). Returns this sample's value with the second half of the corrections and adds
+    // the first halves to `prev` (the caller holds the previous sample one sample longer).
+    // p0 = phase at the previous sample; reset: the master restarted `frac` samples ago and
+    // this oscillator was at phase `before` at that moment.
+    float renderSynced(int wave, float pw, float p0, bool reset, float frac, float before,
+                       const WaveTables& tables, float& prev) const
+    {
+        const float apw = std::fabs(pw);
+        const float d = apw > 0.98f ? 0.5f : 0.5f * apw;
+        float ePos[2], eJmp[2]; int ne = 0;
+        if (wave == kPulse)
+        {
+            const float duty = 0.5f - d;
+            if (duty >= 0.001f) { ePos[0] = 0.0f; eJmp[0] = 2.0f; ePos[1] = duty; eJmp[1] = -2.0f; ne = 2; }
+        }
+        else if (wave == kSaw)
+        {
+            if (d < 0.001f) { ePos[0] = 0.0f; eJmp[0] = -2.0f; ne = 1; }
+            else { ePos[0] = 0.0f; eJmp[0] = -1.0f; ePos[1] = 1.0f - d; eJmp[1] = -1.0f; ne = 2; }
+        }
+        const float dt = inc < 1e-6f ? 1e-6f : inc;
+        float cur = 0.0f;
+        auto blep = [&](float tau, float j)          // jump j at time tau (0..1) after the previous sample
+        {
+            const float since = 1.0f - tau;          // samples from the jump to this sample
+            prev += 0.5f * j * since * since;
+            cur -= 0.5f * j * (1.0f - since) * (1.0f - since);
+        };
+        // edges crossed while the phase runs from q0 to q1 (unwrapped), starting at time t0
+        auto edges = [&](float q0, float q1, float t0, bool skipStart)
+        {
+            for (int k = 0; k < ne; ++k)
+            {
+                float u = ePos[k] + std::ceil(q0 - ePos[k]);
+                if (u <= q0 && !(skipStart && u == q0)) u += 1.0f;
+                if (u == q0 && skipStart) u += 1.0f;
+                if (u <= q1) blep(t0 + (u - q0) / dt, eJmp[k]);
+            }
+        };
+        if (!reset) edges(p0, p0 + inc, 0.0f, false);
+        else
+        {
+            const float tr = 1.0f - frac;                         // restart time after the previous sample
+            edges(p0, p0 + tr * inc, 0.0f, false);
+            blep(tr, naive(wave, pw, 0.0f, tables) - naive(wave, pw, before, tables));
+            edges(0.0f, frac * inc, tr, true);
+        }
+        return naive(wave, pw, phase, tables) + cur;
     }
 
     // Sine, triangle, saw and the sampled-style tables at phase t (no pulse width).

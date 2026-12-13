@@ -152,7 +152,7 @@ public:
         i.name = "Jamiro";
         i.vendor = "Yann";
         i.uniqueId = MPC_FOURCC('Y', 'A', 'U', 'p');   // == "uid" in plugin.json. Never change.
-        i.version = 1410;
+        i.version = 1420;
         i.isInstrument = true;
         i.numInputs = 0;
         i.numOutputs = 2;
@@ -363,6 +363,7 @@ public:
     void prepare(double sampleRate, int /*maxBlockSize*/) override
     {
         sr_ = (float)sampleRate;
+        hpR_ = 1.0f - kTwoPi * 4.0f / sr_;   // 1.4.2: voice DC blocker, ~4 Hz
         for (Voice& v : voices_)
         {
             v.amp.setSampleRate(sampleRate); v.mod.setSampleRate(sampleRate);
@@ -448,6 +449,11 @@ private:
         Oversampler4x odOs;                               // 4x oversampling for the overdrive
         float odG = 1.0f, odC = 1.0f, odW = 0.0f;         // smoothed drive, make-up gain, wet amount
         bool odActive = false, odFresh = false;          // fresh = note just started
+        // 1.4.2: per-sample steps from one control update to the next (pitch, PW, levels, FM)
+        float dInc[3] = {0, 0, 0}, dPw[3] = {0, 0, 0}, dLvl[3] = {0, 0, 0}, dDc[3] = {0, 0, 0}, dFm = 0.0f;
+        bool ramp = false, ctrlFresh = true;
+        float hpX = 0.0f, hpY = 0.0f;                     // 1.4.2: ~4 Hz DC blocker before the overdrive
+        float syncD[3] = {0, 0, 0}; bool syncDelay = false;   // 1.4.2: one-sample delay while Osc Sync is on
     };
 
     // Per-block snapshot of everything the audio code needs.
@@ -866,6 +872,8 @@ private:
             // fundamental's level instead of -30 dB).
             if (s_.fmLvl > 0.0f || s_.fmEnv != 0.0f) v.osc[2].phase = wrapPhase(v.osc[1].phase + 0.125f);
             v.f1.reset(); v.f2.reset();
+            for (int o = 0; o < 3; ++o) v.osc[o].lastT = v.osc[o].phase;
+            v.ctrlFresh = true; v.ramp = false; v.hpX = v.hpY = 0.0f; v.syncDelay = false;
             v.odG = overdrive_.g; v.odC = overdrive_.comp; v.odW = overdrive_.wet; v.odActive = false; v.odFresh = true;
             v.odOs.reset();
             v.driftTarget = v.rng.nextBipolar() * s_.drift;
@@ -1032,6 +1040,12 @@ private:
             if (v.lfoFade[l] < 1.0f) { v.lfoFade[l] += s.lfoFadeStep[l]; if (v.lfoFade[l] > 1.0f) v.lfoFade[l] = 1.0f; }
             v.lfoVal[l] = val * v.lfoFade[l];
         }
+        // 1.4.2: values reached at the end of the last segment; the new ones are approached
+        // sample by sample over the next 16 samples instead of in one step (grain on fast LFOs
+        // and on the modulation envelope).
+        float oInc[3], oPw[3], oLvl[3], oDc[3];
+        for (int o = 0; o < 3; ++o) { oInc[o] = v.osc[o].inc; oPw[o] = v.pw[o]; oLvl[o] = v.lvl[o]; oDc[o] = v.dc[o]; }
+        const float oFm = v.fmIndex;
         const float l1 = v.lfoVal[0], l2 = v.lfoVal[1];
         const float menv = v.mod.level() * v.modVel;
         const float fmEnv = v.fm.tick(kCtrl);
@@ -1068,6 +1082,23 @@ private:
         v.lvl[0] = clamp(s.lvl[0] + s.l1o1 * l1 + s.l2o1 * l2, 0.0f, 1.0f);
         v.lvl[1] = clamp(s.lvl[1] + s.l2o2 * l2, 0.0f, 1.0f);
         v.lvl[2] = clamp(s.lvl[2] + s.ado3 * fmEnv, 0.0f, 1.0f);
+        if (v.ctrlFresh) { v.ctrlFresh = false; v.ramp = false; }   // a new note starts on its values
+        else
+        {
+            constexpr float inv = 1.0f / (float)kCtrl;
+            bool any = false;
+            for (int o = 0; o < 3; ++o)
+            {
+                v.dInc[o] = (v.osc[o].inc - oInc[o]) * inv; v.osc[o].inc = oInc[o];
+                v.dPw[o] = (v.pw[o] - oPw[o]) * inv;       v.pw[o] = oPw[o];
+                v.dLvl[o] = (v.lvl[o] - oLvl[o]) * inv;    v.lvl[o] = oLvl[o];
+                // the narrow-pulse DC jumps when PW crosses 0.98 (full narrowing): no ramp there
+                if (std::fabs(v.dc[o] - oDc[o]) < 0.05f) { v.dDc[o] = (v.dc[o] - oDc[o]) * inv; v.dc[o] = oDc[o]; } else v.dDc[o] = 0.0f;
+                any |= v.dInc[o] != 0.0f || v.dPw[o] != 0.0f || v.dLvl[o] != 0.0f || v.dDc[o] != 0.0f;
+            }
+            v.dFm = (v.fmIndex - oFm) * inv; v.fmIndex = oFm;
+            v.ramp = any || v.dFm != 0.0f;
+        }
 
         float oct = s.cutoffOct + menv * s.fEnvOct + l2 * s.fLfoOct + s.keyTrack * (v.pitch - 60.0f) / 12.0f
                   + wheel * (s.mwFiltOct + l2 * s.mwFLfoOct) + at * s.atFiltOct + s.fVelOct * v.vel;
@@ -1112,15 +1143,37 @@ private:
         {
             if ((v.ctr++ % kCtrl) == 0) controlUpdate(v);
             v.mod.process();
+            if (v.ramp)
+            {
+                for (int o = 0; o < 3; ++o) { v.osc[o].inc += v.dInc[o]; v.pw[o] += v.dPw[o]; v.lvl[o] += v.dLvl[o]; v.dc[o] += v.dDc[o]; }
+                v.fmIndex += v.dFm;
+            }
 
             Osc& o0 = v.osc[0]; Osc& o1 = v.osc[1]; Osc& o2 = v.osc[2];
+            const float p1prev = o1.phase;
             o0.advance(); o1.advance(); o2.advance();
+            // 1.4.2: hard sync with anti-aliasing. The restart of osc 2 is a jump in its wave; it is
+            // rounded off over the two samples around the exact restart time (polyBLEP), which
+            // needs one sample of look-ahead: while sync is on, the oscillators sound one sample
+            // later (22 us). Before, the bare jump whistled in the treble when sweeping the sync.
+            bool reset = false; float frac = 0.0f, before = 0.0f;
             if (s.sync && o0.wrapped && o0.inc > 0.0f)
+            {
+                frac = o0.phase / o0.inc;                                  // samples since the restart, 0..1
+                before = wrapPhase(o1.phase - frac * o1.inc);              // osc 2 phase just before it
                 o1.phase = wrapPhase(o0.phase * (o1.inc / o0.inc));
+                reset = true;
+            }
+            const bool syncAA = s.sync && need1 && (s.wave[1] < kWhite || s.wave[1] >= kFirstTable);
+            float corrPrev = 0.0f;
 
             float a = 0.0f, b = 0.0f, c = 0.0f;
             if (need0) a = o0.render(s.wave[0], v.pw[0], 0.0f, v.rng, tables);
-            if (need1) b = o1.render(s.wave[1], v.pw[1], 0.0f, v.rng, tables);
+            if (need1)
+            {
+                if (syncAA) b = o1.renderSynced(s.wave[1], v.pw[1], p1prev, reset, frac, before, tables, corrPrev);
+                else b = o1.render(s.wave[1], v.pw[1], 0.0f, v.rng, tables);
+            }
             // FM source: on the X-Station the modulator is smooth whatever osc 2's wave is
             // (measured: a square on osc 2 modulates like a sine, never like a square; a square's
             // jumps here gave hard, aliased, metallic tones from FM ~50 up). So FM always uses a
@@ -1128,9 +1181,24 @@ private:
             float fmSrc = 0.0f;
             if (fmOn) fmSrc = mpc::dsp::WavetableSine::lookup(o1.phase) * (s.wave[1] == kSine ? 1.0f : 1.8f);
             if (need2) c = o2.render(s.wave[2], v.pw[2], fmOn ? v.fmIndex * fmSrc : 0.0f, v.rng, tables);
+            if (s.sync)
+            {
+                if (!v.syncDelay) { v.syncDelay = true; v.syncD[0] = a; v.syncD[1] = b; v.syncD[2] = c; }
+                v.syncD[1] += corrPrev;                                 // first halves of the corrections
+                const float pa = v.syncD[0], pb = v.syncD[1], pc = v.syncD[2];
+                v.syncD[0] = a; v.syncD[1] = b; v.syncD[2] = c;
+                a = pa; b = pb; c = pc;
+            }
+            else v.syncDelay = false;
 
             float mix = a * v.lvl[0] + b * v.lvl[1] + c * v.lvl[2] + (a - v.dc[0]) * (b - v.dc[1]) * (0.8f * s.ring);   // 0.8: X-Station ring level
             if (noise) mix += v.rng.nextBipolar() * s.noise;
+            // 1.4.2: DC blocker (~4 Hz) before the overdrive and the filter: a narrow pulse's DC
+            // made the overdrive asymmetric and ate headroom (before, it was only removed at the output)
+            {
+                const float y0 = mix - v.hpX + hpR_ * v.hpY;
+                v.hpX = mix; v.hpY = flushDenormal(y0); mix = y0;
+            }
             mix *= v.inGain;
             if (overdrive_.on || v.odActive)
             {
@@ -1200,11 +1268,12 @@ private:
                 // measured output offset at that level; RMS follower 10 ms up / 150 ms down.
                 const float p = 0.5f * (l * l + r * r);
                 compEnv_ += (p > compEnv_ ? compAtt_ : compRel_) * (p - compEnv_);
-                const float inDb = 10.0f * std::log10(compEnv_ + 1e-12f);
+                // 1.4.2: fast log2 / exp2 instead of log10 / pow at every sample (error < 0.001 dB)
+                const float inDb = 3.0103f * fastLog2(compEnv_ + 1e-12f);
                 // Below 12 dB under the reference the gain stops rising: silence between notes and
                 // quiet tails are not pumped up (that made a burst at the next note's start).
                 const float gDb = s.compOffsetDb + (2.0f / 3.0f) * clamp(kCompRefDb - inDb, -40.0f, 12.0f);
-                compG_ += 0.002f * (std::pow(10.0f, gDb / 20.0f) - compG_);
+                compG_ += 0.002f * (fastExp2(gDb * 0.16609640f) - compG_);
                 l *= compG_; r *= compG_;
             }
             if (s.dist > 0.0f || distActive_)
@@ -1313,6 +1382,7 @@ private:
 
     MidiControllers controllers_;
     TiltEQ eq_, eqR_;
+    float hpR_ = 0.9994f;
     float compEnv_ = 0.0f, compG_ = 1.0f, compAtt_ = 0.002f, compRel_ = 0.0002f;   // X-Station compressor
     mpc::dsp::StereoBiquad eqBass_, eqMid_, eqTreble_;          // X-Station 3-band EQ
     ChorusPhaser chorus_;
