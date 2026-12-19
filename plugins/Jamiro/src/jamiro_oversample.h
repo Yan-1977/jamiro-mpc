@@ -72,6 +72,32 @@ private:
     HalfBandState<3> up2_, dn2_;
 };
 
+// 1.4.3: ring modulator at 2x the sample rate. The product of two oscillators holds the sum
+// of their frequencies, up to twice the treble of each; at the plain rate everything above
+// Nyquist folded back as small ticks and whistles on chords. Each input is upsampled to 2x
+// (its spectrum stays below the old Nyquist, now half the new one), the product is taken at
+// 2x (it now fits below the new Nyquist, nothing folds), and the half-band filter removes
+// what lies above the old Nyquist before coming back. Unity gain: same level as before.
+// About 18 allpass sections per sample, only while Ring Level is up.
+class RingMod2x
+{
+public:
+    void reset() { upA_.reset(); upB_.reset(); dn_.reset(); }
+
+    inline float process(float a, float b)
+    {
+        float a0 = a, a1 = a, b0 = b, b1 = b;
+        upA_.run(a0, a1, kHb1);               // 2x: a0 then a1
+        upB_.run(b0, b1, kHb1);
+        float p = a1 * b1, q = a0 * b0;       // back to 1x (second sample on path a)
+        dn_.run(p, q, kHb1);
+        return 0.5f * (p + q);
+    }
+
+private:
+    HalfBandState<6> upA_, upB_, dn_;
+};
+
 } // namespace jamiro
 
 #endif // JAMIRO_OVERSAMPLE_H

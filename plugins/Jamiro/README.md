@@ -241,6 +241,12 @@ HIIR de Laurent de Soras (licence WTFPL) ; les coefficients ont été calculés 
     le filtre. Les sons qui mêlent pulse étroit et overdrive changent un peu (overdrive symétrique,
     plus de marge, jusqu'à +4 dB sur Bright Lead).
   - **Compresseur** : log et puissance remplacés par des versions rapides (écart < 0,01 dB).
+- 1.4.3 : deux corrections sur Ring Level et Noise Level, rien d'autre ne change.
+  - **Ring Level / Noise Level** : les deux boutons sont lissés (~25 ms) : plus de grésillement
+    (zipper) quand on les tourne.
+  - **Ring** : le produit des oscillateurs 1 et 2 est calculé à 2x la fréquence d'échantillonnage
+    (filtres demi-bande) : plus de petits tics ni de sifflements repliés sur les accords. Même
+    niveau, même caractère. Ring à 0 : le son est exactement le même qu'en 1.4.2.
 - Mêmes paramètres qu'en 1.0 : banques et projets se rechargent à l'identique.
 - CPU : un peu plus quand Overdrive ou Distortion sont au-dessus de 0 (rien de changé à 0).
 

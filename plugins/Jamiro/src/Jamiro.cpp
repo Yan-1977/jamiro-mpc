@@ -152,7 +152,7 @@ public:
         i.name = "Jamiro";
         i.vendor = "Yann";
         i.uniqueId = MPC_FOURCC('Y', 'A', 'U', 'p');   // == "uid" in plugin.json. Never change.
-        i.version = 1420;
+        i.version = 1430;
         i.isInstrument = true;
         i.numInputs = 0;
         i.numOutputs = 2;
@@ -454,6 +454,8 @@ private:
         bool ramp = false, ctrlFresh = true;
         float hpX = 0.0f, hpY = 0.0f;                     // 1.4.2: ~4 Hz DC blocker before the overdrive
         float syncD[3] = {0, 0, 0}; bool syncDelay = false;   // 1.4.2: one-sample delay while Osc Sync is on
+        float ringG = 0.0f, noiseG = 0.0f;                // 1.4.3: smoothed Ring / Noise levels (no zipper)
+        RingMod2x ringOs;                                 // 1.4.3: ring modulator at 2x (no aliasing)
     };
 
     // Per-block snapshot of everything the audio code needs.
@@ -546,6 +548,7 @@ private:
         s.reso = get(kReso) / 127.0f;
         overdrive_.set(get(kDrive));
         odA_ = 1.0f - std::exp(-1.0f / (0.03f * sr_));
+        lvlA_ = 1.0f - std::exp(-1.0f / (0.025f * sr_));   // 1.4.3: Ring / Noise Level smoothing, ~25 ms
         s.qnorm = get(kQNorm) / 127.0f;
         s.keyTrack = get(kKeyTrack) / 127.0f;
         {
@@ -876,6 +879,7 @@ private:
             v.ctrlFresh = true; v.ramp = false; v.hpX = v.hpY = 0.0f; v.syncDelay = false;
             v.odG = overdrive_.g; v.odC = overdrive_.comp; v.odW = overdrive_.wet; v.odActive = false; v.odFresh = true;
             v.odOs.reset();
+            v.ringG = s_.ring; v.noiseG = s_.noise; v.ringOs.reset();   // a new note starts on the knob values
             v.driftTarget = v.rng.nextBipolar() * s_.drift;
         }
         const bool keys[2] = {s_.l1key, s_.l2key};
@@ -1131,10 +1135,15 @@ private:
         const Settings& s = s_;
         const WaveTables& tables = WaveTables::instance();
         const bool fmOn = s.fmLvl > 0.0f || s.fmEnv != 0.0f;
-        const bool need0 = s.lvl[0] > 0.0f || s.l1o1 != 0.0f || s.l2o1 != 0.0f || s.ring > 0.0f || s.sync;
-        const bool need1 = s.lvl[1] > 0.0f || s.l2o2 != 0.0f || s.ring > 0.0f || fmOn;
+        // 1.4.3: Ring and Noise run while their knob is up OR their smoothed level is still
+        // fading out; once a faded level is tiny it snaps to 0 and the path stops (at zero the
+        // sound is exactly what it was before 1.4.3).
+        const bool ringOn = s.ring > 0.0f || v.ringG > 0.0f;
+        const bool noise = s.noise > 0.0f || v.noiseG > 0.0f;
+        const bool need0 = s.lvl[0] > 0.0f || s.l1o1 != 0.0f || s.l2o1 != 0.0f || ringOn || s.sync;
+        const bool need1 = s.lvl[1] > 0.0f || s.l2o2 != 0.0f || ringOn || fmOn;
         const bool need2 = s.lvl[2] > 0.0f || s.ado3 != 0.0f;
-        const bool noise = s.noise > 0.0f;
+        const float lvlA = lvlA_;
         const int mode = clamp(s.ftype, 0, 2);
         const bool two = s.slope == 1;
         constexpr float kVoiceGain = 0.28f;
@@ -1191,8 +1200,20 @@ private:
             }
             else v.syncDelay = false;
 
-            float mix = a * v.lvl[0] + b * v.lvl[1] + c * v.lvl[2] + (a - v.dc[0]) * (b - v.dc[1]) * (0.8f * s.ring);   // 0.8: X-Station ring level
-            if (noise) mix += v.rng.nextBipolar() * s.noise;
+            float mix = a * v.lvl[0] + b * v.lvl[1] + c * v.lvl[2];
+            if (ringOn)
+            {
+                // 1.4.3: knob smoothed (~25 ms) and product taken at 2x (no aliasing); same level
+                v.ringG += lvlA * (s.ring - v.ringG);
+                if (s.ring <= 0.0f && v.ringG < 1e-5f) v.ringG = 0.0f;
+                mix += v.ringOs.process(a - v.dc[0], b - v.dc[1]) * (0.8f * v.ringG);   // 0.8: X-Station ring level
+            }
+            if (noise)
+            {
+                v.noiseG += lvlA * (s.noise - v.noiseG);   // 1.4.3: smoothed, ~25 ms
+                if (s.noise <= 0.0f && v.noiseG < 1e-5f) v.noiseG = 0.0f;
+                mix += v.rng.nextBipolar() * v.noiseG;
+            }
             // 1.4.2: DC blocker (~4 Hz) before the overdrive and the filter: a narrow pulse's DC
             // made the overdrive asymmetric and ate headroom (before, it was only removed at the output)
             {
@@ -1391,6 +1412,7 @@ private:
     PeakLimiter limiter_;
     Overdrive overdrive_;
     float odA_ = 0.001f;   // overdrive knob smoothing
+    float lvlA_ = 0.001f;  // 1.4.3: Ring / Noise Level knob smoothing
     Smoother volume_;
     float sr_ = 44100.0f, panPhase_ = 0.0f, globalLfoPhase_[2] = {0.0f, 0.0f};
     Oversampler4x distOsL_, distOsR_;                         // 4x oversampling for the distortion
