@@ -47,7 +47,7 @@ play your X-Station sounds on the MPC.
 
 | Device | Generation | MPC OS | Version |
 |---|---|---|---|
-| MPC Key 37 | Gen 1 (32-bit, armv7) | 3.10.1 or later | 1.0.0 |
+| MPC Key 37 | Gen 1 (32-bit, armv7) | 3.10.1 or later | 1.4.3 |
 
 Hardware testing so far is a quick listening test on Gen 1: the plugin loads, the screen pages
 show, and the presets play. Editing, automation, the arpeggiator and long sessions have not been

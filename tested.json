@@ -40,5 +40,12 @@
     "device": "MPC Key 37",
     "firmware": "3.10.1+",
     "date": "2026-12-13"
+  },
+  {
+    "id": "jamiro",
+    "version": "1.4.3",
+    "device": "MPC Key 37",
+    "firmware": "3.10.1+",
+    "date": "2026-12-19"
   }
 ]
