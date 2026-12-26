@@ -671,18 +671,33 @@ struct ADEnv
 // Effects
 // ---------------------------------------------------------------------------
 
+// 1.4.4: knob glide. Moves `v` a fraction `a` of the way to `target` and lands exactly on it, so
+// a knob at rest gives exactly the value it is set to. Without it, whole-number knobs move in
+// steps and every step is a small crackle.
+inline float glideTo(float& v, float target, float a)
+{
+    const float d = target - v;
+    if (d != 0.0f) v = std::fabs(d) < 1.0e-5f ? target : v + a * d;
+    return v;
+}
+inline float glideCoef(float ms, float sr) { return 1.0f - std::exp(-1.0f / (ms * 0.001f * sr)); }
+
 // Tilt EQ: -64 = low-pass, 0 = flat, +63 = high-pass, around a corner frequency.
 struct TiltEQ
 {
     float a = 0.1f, z = 0.0f, amt = 0.0f;
+    float aT = 0.1f, amtT = 0.0f, k = 0.001f;   // 1.4.4: knob targets, glide
     void set(float level, float freq, float sr)
     {
         const float hz = 100.0f * std::exp2(clamp(freq, 0.0f, 127.0f) / 127.0f * 7.0f);
-        a = 1.0f - std::exp(-kTwoPi * hz / sr);
-        amt = clamp(level / 64.0f, -1.0f, 1.0f);
+        aT = 1.0f - std::exp(-kTwoPi * hz / sr);
+        amtT = clamp(level / 64.0f, -1.0f, 1.0f);
+        k = glideCoef(15.0f, sr);
     }
+    void snap() { a = aT; amt = amtT; }
     float process(float x)
     {
+        glideTo(a, aT, k); glideTo(amt, amtT, k);
         z += a * (x - z);
         if (amt < 0.0f) return x + (z - x) * (-amt);
         if (amt > 0.0f) return x + ((x - z) - x) * amt;
@@ -744,18 +759,32 @@ public:
     // type 0 = chorus, 1 = phaser. mix/rate/depth 0..127, feedback -64..63
     void set(int type, float mix, float rate, float depth, float feedback)
     {
-        type_ = type;
-        mix_ = clamp(mix / 127.0f, 0.0f, 1.0f);
+        typeT_ = type; if (!active()) { type_ = type; swap_ = 1.0f; }   // 1.4.4: while it sounds, see process()
+        mixT_ = clamp(mix / 127.0f, 0.0f, 1.0f);
         inc_ = 0.05f * std::exp2(clamp(rate, 0.0f, 127.0f) / 127.0f * 8.0f) / sr_;
-        depth_ = clamp(depth / 127.0f, 0.0f, 1.0f);
-        fbk_ = clamp(feedback / 64.0f, -1.0f, 1.0f) * (type == 0 ? 0.6f : 0.85f);
+        depthT_ = clamp(depth / 127.0f, 0.0f, 1.0f);
+        fbkT_ = clamp(feedback / 64.0f, -1.0f, 1.0f) * (type == 0 ? 0.6f : 0.85f);
+        glide_ = glideCoef(15.0f, sr_);
         hpA_ = 1.0f - std::exp(-kTwoPi * 150.0f / sr_);
         lpA_ = 1.0f - std::exp(-kTwoPi * 7000.0f / sr_);
     }
-    bool active() const { return mix_ > 0.0f; }
+    void snap() { mix_ = mixT_; depth_ = depthT_; fbk_ = fbkT_; type_ = typeT_; swap_ = 1.0f; }
+    bool active() const { return mix_ > 0.0f || mixT_ > 0.0f; }
 
     void process(float& l, float& r)
     {
+        glideTo(mix_, mixT_, glide_); glideTo(depth_, depthT_, glide_); glideTo(fbk_, fbkT_, glide_);   // 1.4.4
+        // 1.4.4: Chorus <-> Phaser: the effect fades out, changes and fades back in (6 ms each) - no click
+        if (type_ != typeT_)
+        {
+            swap_ -= 1.0f / 256.0f;
+            if (swap_ <= 0.0f)
+            {
+                swap_ = 0.0f; type_ = typeT_;
+                for (int c = 0; c < 2; ++c) { fb_[c] = hp_[c] = lp_[c] = 0.0f; for (int s = 0; s < kStages; ++s) ap_[c][s] = 0.0f; }
+            }
+        }
+        else if (swap_ < 1.0f) swap_ = std::fmin(1.0f, swap_ + 1.0f / 256.0f);
         phase_ += inc_; if (phase_ >= 1.0f) phase_ -= 1.0f;
         float in[2] = { l, r }, wet[2];
         if (type_ == 0)
@@ -788,8 +817,8 @@ public:
             }
             // X-Station: the chorus is a send, the dry sound stays at full level and the wet
             // sound is added (measured: +0.8 dB at send 64, +2.4 dB at 127 on a saw).
-            l += wet[0] * mix_ * kChorusWet;
-            r += wet[1] * mix_ * kChorusWet;
+            l += wet[0] * (mix_ * swap_) * kChorusWet;
+            r += wet[1] * (mix_ * swap_) * kChorusWet;
         }
         else
         {
@@ -816,8 +845,8 @@ public:
                 wet[c] = x;
             }
             // Send as well: dry kept, wet added (X-Station phaser at send 100: +4.6 dB on a saw).
-            l += wet[0] * mix_ * kPhaserWet;
-            r += wet[1] * mix_ * kPhaserWet;
+            l += wet[0] * (mix_ * swap_) * kPhaserWet;
+            r += wet[1] * (mix_ * swap_) * kPhaserWet;
         }
     }
 
@@ -827,9 +856,11 @@ private:
     HermiteDelay dl_[2];
     float sr_ = 44100.0f, phase_ = 0.0f, inc_ = 0.0f, mix_ = 0.0f, depth_ = 0.0f, fbk_ = 0.0f;
     float ap_[2][kStages] = {}, fb_[2] = {}, hp_[2] = {}, lp_[2] = {}, k_[2] = {};
+    float mixT_ = 0.0f, depthT_ = 0.0f, fbkT_ = 0.0f, glide_ = 0.001f;   // 1.4.4: knob targets
     float hpA_ = 0.02f, lpA_ = 0.6f;
     float tap_[2][3] = {}, tapStep_[2][3] = {};
-    int type_ = 0;
+    int type_ = 0, typeT_ = 0;
+    float swap_ = 1.0f;
     unsigned ctr_ = 0;
 };
 
@@ -857,16 +888,18 @@ public:
     }
     void set(float send, float timeMs, float feedback, float width)
     {
-        send_ = clamp(send / 127.0f, 0.0f, 1.0f);
+        sendT_ = clamp(send / 127.0f, 0.0f, 1.0f);
         targetSamples_ = clamp(timeMs * 0.001f * sr_, 2.0f, (float)dl_[0].maxDelay() - 64.0f);
         // X-Station (measured with clicks, 2026-11-30): each repeat is exactly feedback/128 of
         // the previous one (32 -> -12 dB, 64 -> -6 dB, 100 -> -2.2 dB), full bandwidth.
-        fb_ = clamp(feedback / 128.0f, 0.0f, 0.992f);
-        width_ = clamp(width / 127.0f, 0.0f, 1.0f);
+        fbT_ = clamp(feedback / 128.0f, 0.0f, 0.992f);
+        widthT_ = clamp(width / 127.0f, 0.0f, 1.0f);
+        glide_ = glideCoef(15.0f, sr_);
     }
-    bool active() const { return send_ > 0.0f; }
+    void snap() { send_ = sendT_; fb_ = fbT_; width_ = widthT_; }
     void process(float& l, float& r)
     {
+        glideTo(send_, sendT_, glide_); glideTo(fb_, fbT_, glide_); glideTo(width_, widthT_, glide_);   // 1.4.4
         // Glide the delay time (tape-like pitch bend instead of clicks) and add a tiny wow.
         if (samples_ < 1.0f) samples_ = targetSamples_;
         samples_ += (targetSamples_ - samples_) * 0.0004f;
@@ -889,6 +922,7 @@ public:
 private:
     HermiteDelay dl_[2];
     float sr_ = 44100.0f, send_ = 0.0f, targetSamples_ = 1000.0f, samples_ = 0.0f, fb_ = 0.0f, width_ = 0.0f;
+    float sendT_ = 0.0f, fbT_ = 0.0f, widthT_ = 0.0f, glide_ = 0.001f;   // 1.4.4: knob targets
     float lp_[2] = {}, hp_[2] = {}, lpA_ = 0.5f, hpA_ = 0.01f, modPhase_ = 0.0f, modInc_ = 0.0f;
 };
 
@@ -910,6 +944,7 @@ public:
         pre_.prepare((int)(0.08 * sr) + 8);
         inHpA_ = 1.0f - std::exp(-kTwoPi * 120.0f / sr_);
         inLpA_ = 1.0f - std::exp(-kTwoPi * 9000.0f / sr_);
+        typeNow_ = -1;   // sizes depend on the sample rate
         reset();
     }
     void reset()
@@ -924,6 +959,15 @@ public:
     // type 0..5 (Echo .. Great hall), send/decay 0..127
     void set(int type, float send, float decay)
     {
+        typeT_ = clamp(type, 0, 5);
+        if (typeNow_ < 0 || (sendT_ <= 0.0f && send_ <= 0.0f)) { applyType(typeT_); swap_ = 1.0f; }   // not sounding: at once
+        sendT_ = clamp(send / 127.0f, 0.0f, 1.0f);
+        glide_ = glideCoef(15.0f, sr_);
+        fbT_ = 0.837f + 0.13f * std::pow(clamp(decay / 127.0f, 0.0f, 1.0f), 1.07f);
+    }
+    void applyType(int type)
+    {
+        typeNow_ = type;
         // Sizes and decay fitted to the X-Station (click tests): -20 dB decay at Decay 90 of
         // about 290 / 360 / 490 / 600 / 875 / 1420 ms for the six types, 376 ms .. 2 s over the
         // Decay range for type 4.
@@ -939,18 +983,25 @@ public:
             for (int i = 0; i < kAps; ++i)
                 apLen_[c][i] = clamp((int)((kApLen[i] + kSpread * c) * size * sr_ / 44100.0f), 8, (int)ap_[c][i].size() - 1);
         }
-        send_ = clamp(send / 127.0f, 0.0f, 1.0f);
-        fb_ = 0.837f + 0.13f * std::pow(clamp(decay / 127.0f, 0.0f, 1.0f), 1.07f);
         static const float kTypeGain[6] = { 1.64f, 1.50f, 1.16f, 1.10f, 1.0f, 0.91f };   // wet level per type, vs the X-Station
         typeGain_ = kTypeGain[t];
         damp_ = kDamp[t];
         preSamples_ = kPreMs[t] * 0.001f * sr_;
     }
-    bool active() const { return send_ > 0.0f; }
+    void snap() { send_ = sendT_; fb_ = fbT_; if (typeNow_ != typeT_) applyType(typeT_); swap_ = 1.0f; }
     void process(float& l, float& r)
     {
+        // 1.4.4: with Reverb Send at 0 the reverb no longer runs (it was computed and thrown away).
+        // It is emptied once, so turning the send up later never plays an old tail.
+        if (sendT_ <= 0.0f && send_ <= 0.0f) { if (!idle_) { reset(); idle_ = true; } return; }
+        if (idle_) { idle_ = false; inFade_ = 0.0f; }
+        // 1.4.4: a new Reverb Type while it sounds: fade out (6 ms), change room empty, fade in - no click
+        if (typeNow_ != typeT_) { swap_ -= 1.0f / 256.0f; if (swap_ <= 0.0f) { swap_ = 0.0f; applyType(typeT_); reset(); inFade_ = 0.0f; } }
+        else if (swap_ < 1.0f) swap_ = std::fmin(1.0f, swap_ + 1.0f / 256.0f);
+        glideTo(send_, sendT_, glide_); glideTo(fb_, fbT_, glide_);
         // band-limit the input (no boomy lows, no fizzy highs) and pre-delay it
         float in = (l + r) * 0.5f;
+        if (inFade_ < 1.0f) { inFade_ = std::fmin(1.0f, inFade_ + 1.0f / 512.0f); in *= inFade_ * inFade_ * (3.0f - 2.0f * inFade_); }   // an empty room fills softly
         inLp_ += inLpA_ * (in - inLp_);
         inHp_ += inHpA_ * (inLp_ - inHp_);
         pre_.write(inLp_ - inHp_);
@@ -981,8 +1032,9 @@ public:
             }
             out[c] = acc;
         }
-        l += out[0] * send_ * 1.6f * typeGain_;
-        r += out[1] * send_ * 1.6f * typeGain_;
+        const float s = send_ * swap_;
+        l += out[0] * s * 1.6f * typeGain_;
+        r += out[1] * s * 1.6f * typeGain_;
     }
 private:
     static constexpr int kSpread = 23;
@@ -994,6 +1046,11 @@ private:
     HermiteDelay pre_;
     float sr_ = 44100.0f, send_ = 0.0f, fb_ = 0.84f, damp_ = 0.25f, preSamples_ = 0.0f, typeGain_ = 1.0f;
     float inHp_ = 0.0f, inLp_ = 0.0f, inHpA_ = 0.02f, inLpA_ = 0.7f;
+    float sendT_ = 0.0f, fbT_ = 0.84f, glide_ = 0.001f;   // 1.4.4: knob targets
+    bool idle_ = false;
+    int typeNow_ = -1, typeT_ = 2;
+    float inFade_ = 1.0f;
+    float swap_ = 1.0f;
 };
 
 // Transparent stereo peak limiter with 1.5 ms look-ahead. It turns the level down
@@ -1133,7 +1190,7 @@ class ResoSVF
 {
 public:
     enum Mode { kLP = 0, kBP = 1, kHP = 2 };
-    void setSampleRate(double sr) { sr_ = (float)sr; }
+    void setSampleRate(double sr) { sr_ = (float)sr; lastHz_ = -1.0f; }
     void reset() { ic1_ = ic2_ = 0.0f; snap_ = true; }
     // k = damping: 2 = very soft, 1.414 = Butterworth, 0 = self-oscillation edge.
     // Called at control rate (every `steps` samples). Beta 1.4.0: the new cutoff/damping are
@@ -1142,7 +1199,8 @@ public:
     void set(float hz, float k, int steps = 16)
     {
         hz = clamp(hz, 10.0f, 0.45f * sr_);
-        const float g = std::tan(kPi * hz / sr_);
+        if (hz != lastHz_) { lastHz_ = hz; lastG_ = std::tan(kPi * hz / sr_); }   // 1.4.4: only when it moves
+        const float g = lastG_;
         if (snap_ || steps <= 1) { g_ = g; k_ = k; ramp_ = 0; snap_ = false; coeffs(); return; }
         dg_ = (g - g_) / (float)steps; dk_ = (k - k_) / (float)steps; ramp_ = steps;
     }
@@ -1165,6 +1223,7 @@ private:
     void coeffs() { a1_ = 1.0f / (1.0f + g_ * (g_ + k_)); a2_ = g_ * a1_; a3_ = g_ * a2_; }
     float sr_ = 44100.0f, k_ = 1.414f, g_ = 0.0f, dg_ = 0.0f, dk_ = 0.0f;
     float a1_ = 1.0f, a2_ = 0.0f, a3_ = 0.0f, ic1_ = 0.0f, ic2_ = 0.0f;
+    float lastHz_ = -1.0f, lastG_ = 0.0f;
     int ramp_ = 0; bool snap_ = true;
 };
 

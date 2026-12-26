@@ -133,9 +133,12 @@ HIIR de Laurent de Soras (licence WTFPL) ; les coefficients ont été calculés 
   filtre anti-DC à 5 Hz en sortie : les ondes pulse très étroites créaient un fort décalage
   continu (« poc » en début/fin de note, marge perdue). Volume de 14 patchs réajusté pour
   rester comme en 1.1.3.
+- 1.1.5 (retirée) : le Sinus des banques était descendu d'une octave. C'était une erreur,
+  annulée en 1.2.0 : la vraie cause était la largeur d'impulsion (voir ci-dessous).
 - 1.2.0 : moteur recalé sur une vraie X-Station. 63 sons de test (une seule chose changée à
   la fois) ont été envoyés à la machine et enregistrés automatiquement, puis comparés au
-  plugin (les outils de mesure ne sont pas dans ce dépôt : ils lisent les banques Novation).
+  plugin (outils dans tools/ : make_test_bank.py, record_xstation_tests.py, render_tests.py,
+  compare_tests.py, filter_response.py).
   - Largeur d'impulsion (PW) : sur la X-Station elle agit sur TOUTES les ondes (scie, sinus,
     triangle, Ana Bass, orgue...), pas seulement le carré : l'onde est ajoutée à elle-même
     décalée. PW 63 = une octave plus haut (c'est ce qui faisait « Angry Bass » une octave
@@ -171,7 +174,7 @@ HIIR de Laurent de Soras (licence WTFPL) ; les coefficients ont été calculés 
     90 % à ±1 dB des écarts de la machine. Une note seule ne touche plus le limiteur de sortie
     (en 1.2.0 presque tous les sons étaient écrasés par ce limiteur).
   - Nouveaux réglages ajoutés à la fin (Comp Gain, Dist Comp, Out Level, EQ Bass/Mid/Treble,
-    Comp Thresh, Comp Ratio), lus depuis les banques (à l'écran depuis 1.3.1).
+    Comp Thresh, Comp Ratio) : pas encore sur l'écran, lus depuis les banques.
   - Reste différent : le chorus au maximum (un peu moins fort que la machine) ; la
     modulation en anneau n'a pas exactement le même équilibre d'harmoniques.
 - 1.3.1 : modes de voix et page « FX MENU ».
@@ -247,6 +250,21 @@ HIIR de Laurent de Soras (licence WTFPL) ; les coefficients ont été calculés 
   - **Ring** : le produit des oscillateurs 1 et 2 est calculé à 2x la fréquence d'échantillonnage
     (filtres demi-bande) : plus de petits tics ni de sifflements repliés sur les accords. Même
     niveau, même caractère. Ring à 0 : le son est exactement le même qu'en 1.4.2.
+- 1.4.4 : plus de craquements quand on tourne les boutons. Boutons immobiles et voix libres : même son qu'en 1.4.3.
+  - **Filtre** : Cutoff, Resonance, Q Normalise, Key Track, Filt Env et Filt LFO2 glissent (20 ms) au
+    lieu d'avancer par marches (environ 20 dB de craquements en moins). Pareil pour les niveaux des
+    oscillateurs, PW et FM.
+  - **Notes** : quand les 8 voix sont prises (long release), la nouvelle note passe de l'ancien niveau
+    au nouveau en 3 ms : plus de claquement (20 dB de moins).
+  - **Effets** : Mix Level, Comp Gain, Out Level, Pan, auto-pan, EQ et les envois glissent aussi.
+  - **CPU** : réglages recalculés seulement quand un bouton ou le tempo bouge, réverbe arrêtée quand
+    son envoi est à 0. Sur PC, environ 10 à 25 % de moins selon le son ; pas mesuré sur la MPC.
+    Si on monte Reverb Send pendant une note, la réverbe part de zéro.
+- 1.4.5 : deux corrections de plus, trouvées en testant 400 séances de jeu au hasard.
+  - **Arpégiateur** : allumer Arp On en tenant des touches laissait la note bloquée pour toujours. Les
+    touches tenues passent maintenant dans l'arpégiateur.
+  - **Interrupteurs** : Filter Type, Slope, Chorus/Phaser et Reverb Type changés pendant une note ne
+    claquent plus (fondu très court). Changer de type de réverbe vide la pièce précédente.
 - Mêmes paramètres qu'en 1.0 : banques et projets se rechargent à l'identique.
 - CPU : un peu plus quand Overdrive ou Distortion sont au-dessus de 0 (rien de changé à 0).
 

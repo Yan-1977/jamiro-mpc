@@ -152,7 +152,7 @@ public:
         i.name = "Jamiro";
         i.vendor = "Yann";
         i.uniqueId = MPC_FOURCC('Y', 'A', 'U', 'p');   // == "uid" in plugin.json. Never change.
-        i.version = 1430;
+        i.version = 1450;
         i.isInstrument = true;
         i.numInputs = 0;
         i.numOutputs = 2;
@@ -385,7 +385,8 @@ public:
         for (int i = 0; i < kVoices; ++i)
         {
             Voice& v = voices_[i];
-            v.active = v.gate = v.sustained = false; v.note = -1;
+            v.active = v.gate = v.sustained = false; v.note = -1; v.xfade = 0; v.curL = v.curR = 0.0f;
+            for (int o = 0; o < 3; ++o) v.seenSemis[o] = 1.0e9f;   // the sample rate may have changed
             v.amp.reset(); v.mod.reset(); v.fm.reset(); v.f1.reset(); v.f2.reset();
             v.rng.reseed(0x9E3779B9u * (uint32_t)(i + 1));
         }
@@ -400,13 +401,22 @@ public:
         distOsL_.reset(); distOsR_.reset(); distActive_ = false;
         dcXL_ = dcYL_ = dcXR_ = dcYR_ = 0.0f;
         resetDepth();
+        fresh_ = true; fxCtr_ = 0; for (float& e : eqSet_) e = 1.0e9f;
         panPhase_ = 0.0f; globalLfoPhase_[0] = globalLfoPhase_[1] = 0.0f;
         volume_.snap(dbToGain(get(kVolume)));
     }
 
+    // 1.4.4: the settings (many pow / exp) are worked out again only when a knob or the tempo moved.
+    void parameterChanged(int, float) override { paramGen_.fetch_add(1, std::memory_order_release); }
+
     void process(mpc::ProcessContext& ctx) override
     {
-        readSettings(ctx);
+        const uint32_t gen = paramGen_.load(std::memory_order_acquire);
+        const double hostBpm = ctx.transport.tempoValid ? ctx.transport.bpm : 0.0;
+        if (fresh_ || gen != seenGen_ || hostBpm != seenBpm_) { seenGen_ = gen; seenBpm_ = hostBpm; readSettings(ctx); }
+        if (fresh_) { fresh_ = false; snapEffects(); ftNow_ = s_.ftype; slNow_ = s_.slope; swG_ = 1.0f; }
+        for (int l = 0; l < 2; ++l) globalLfoPhase_[l] = wrapPhase(globalLfoPhase_[l] + s_.lfoHz[l] / sr_ * (float)ctx.numFrames);
+        if (!s_.arpLatch && arpKeysDown_ == 0 && arpHeldCount_ > 0) { arpHeldCount_ = 0; arpReleaseSounding(); }
 
         int pos = 0;
         for (int e = 0; e < ctx.numMidiEvents; ++e)
@@ -424,6 +434,7 @@ private:
     static constexpr int kVoices = 8;
     static constexpr int kCtrl = 16;      // control-rate interval (samples)
     static constexpr int kChunk = 64;
+    static constexpr int kXfade = 132;    // ~3 ms, reused voices
 
     struct Voice
     {
@@ -454,9 +465,19 @@ private:
         bool ramp = false, ctrlFresh = true;
         float hpX = 0.0f, hpY = 0.0f;                     // 1.4.2: ~4 Hz DC blocker before the overdrive
         float syncD[3] = {0, 0, 0}; bool syncDelay = false;   // 1.4.2: one-sample delay while Osc Sync is on
+        // 1.4.4: knobs that glide while a note sounds (order: GlideKnob), and filter values that
+        // are worked out again only when Resonance / Q Normalise / type / slope move.
+        float kn[13] = {};
+        float seenReso = -1.0f, seenQn = -1.0f; int seenType = -1, seenSlope = -1;
+        float k1 = 1.414f, k2 = 2.0f, dIn = 0.0f, dBp = 0.0f;
+        float seenSemis[3] = {1e9f, 1e9f, 1e9f}, seenInc[3] = {0, 0, 0}; int seenLevel[3] = {0, 0, 0};
+        float curL = 0.0f, curR = 0.0f, fromL = 0.0f, fromR = 0.0f; int xfade = 0;   // reused voice: old level -> new note
         float ringG = 0.0f, noiseG = 0.0f;                // 1.4.3: smoothed Ring / Noise levels (no zipper)
         RingMod2x ringOs;                                 // 1.4.3: ring modulator at 2x (no aliasing)
     };
+
+    enum GlideKnob { gCut, gReso, gQn, gKey, gFEnv, gFLfo, gLvl0, gLvl1, gLvl2, gPw0, gPw1, gPw2, gFm, gCount };
+    static constexpr float kKnobMs = 20.0f;    // knob glide: 7 / 12 / 20 ms measured, 20 is the cleanest (-20 dB of crackle)
 
     // Per-block snapshot of everything the audio code needs.
     struct Settings
@@ -472,13 +493,14 @@ private:
         float lvl[3] = {1, 0, 0}, noise = 0, ring = 0, fmLvl = 0, fmEnv = 0;
         float cutoffOct = 9.9f, reso = 0, qnorm = 0, keyTrack = 0, fEnvOct = 0, fLfoOct = 0;
         float aVel = 0, mVel = 0;
-        float lfoCycles[2] = {0, 0}, lfoFadeStep[2] = {1, 1};
+        float lfoCycles[2] = {0, 0}, lfoFadeStep[2] = {1, 1}, lfoHz[2] = {0, 0};
         float mwVibSemis = 0, atVibSemis = 0, mwFiltOct = 0, mwFLfoOct = 0, atFiltOct = 0;
         float arpGate = 0.5f, bpm = 120.0f;
         int arpRate = 3;
         float compGain = 1.0f, distMakeup = 1.0f, outGain = 1.0f; bool eq3 = false;
         bool compSquash = false; float compOffsetDb = 0.0f;
         float mixGain = 1.0f, dist = 0.0f, pan = 0.0f, panDepth = 0.0f, panInc = 0.0f;
+        float kn[13] = {}, eq[3] = {0, 0, 0}, distDrive = 1.0f;   // 1.4.4
         float l1o1 = 0, l2o1 = 0, l2o2 = 0, ado3 = 0, fVelOct = 0;
         bool uni[2] = {false, false}, oneShot[2] = {false, false}, common[2] = {false, false};
         float lfoPhase[2] = {0, 0}, lfoVelo[2] = {0, 0};
@@ -592,7 +614,7 @@ private:
             s.lfoCycles[l] = hz / sr_ * (float)kCtrl;
             const float delay = get(base + 2);
             s.lfoFadeStep[l] = delay <= 0.0f ? 1.0f : (float)kCtrl / (envTimeMs(delay) * 0.001f * sr_ * 2.0f);
-            globalLfoPhase_[l] = wrapPhase(globalLfoPhase_[l] + hz / sr_ * (float)ctx.numFrames);
+            s.lfoHz[l] = hz;
         }
 
         s.mwVibSemis = 0.5f * pitchDepthSemisEnv(get(kMwVib));   // wheel / aftertouch vibrato: finer scale
@@ -608,8 +630,22 @@ private:
         s.arpRate = getInt(kArpRate);
         s.arpGate = get(kArpGate);
         s.arpLatch = getBool(kArpLatch);
+        if (!arpWasOn && s.arpOn && !fresh_)
+        {
+            // 1.4.4: Arp On while keys are down: they move into the arpeggiator. Before, their
+            // note-offs went to the arpeggiator too and the notes never stopped.
+            arpHeldCount_ = arpKeysDown_ = 0; arpStep_ = 0; arpCounter_ = 0.0;
+            auto take = [this](int note, int vel)
+            {
+                for (int i = 0; i < arpHeldCount_; ++i) if (arpHeld_[i] == note) return;
+                if (arpHeldCount_ < kMaxArpNotes) { arpHeld_[arpHeldCount_] = note; arpVel_[arpHeldCount_] = vel; ++arpHeldCount_; ++arpKeysDown_; }
+            };
+            if (isMono()) for (int i = 0; i < monoCount_; ++i) take(monoStack_[i], 100);
+            else for (const Voice& v : voices_) if (v.active && v.gate && !v.sustained) take(v.note, clamp((int)(v.vel * 127.0f + 0.5f), 1, 127));
+            monoCount_ = 0;
+            for (Voice& v : voices_) if (v.gate && !v.sustained) releaseVoice(v);
+        }
         if (arpWasOn && !s.arpOn) { arpReleaseSounding(); arpHeldCount_ = 0; arpKeysDown_ = 0; }
-        if (!s.arpLatch && arpKeysDown_ == 0 && arpHeldCount_ > 0) { arpHeldCount_ = 0; arpReleaseSounding(); }
 
         const float aa = envAttackMs(get(kAAtk)), ad = envTauMs(get(kADec)), as = get(kASus) / 127.0f, ar = envTauMs(get(kARel));
         const float ma = envAttackMs(get(kMAtk)), md = envTauMs(get(kMDec)), ms = get(kMSus) / 127.0f, mr = envTauMs(get(kMRel));
@@ -636,12 +672,10 @@ private:
         s.outGain = dbToGain((float)getInt(kOutLevel));
         {
             const float b = get(kEqBass), m = get(kEqMid), t = get(kEqTreble);
+            s.eq[0] = b; s.eq[1] = m; s.eq[2] = t;   // 1.4.4: glide in applyEffects
             s.eq3 = b != 0.0f || m != 0.0f || t != 0.0f;
             // Shapes measured with white noise on the X-Station: bass shelf ~200 Hz, mid bell
             // ~2 kHz (about 1.8 octaves wide), treble shelf ~5 kHz, about +-11 dB at the ends.
-            eqBass_.setCoeffs(mpc::dsp::BiquadCoeffs::lowShelf(sr_, 200.0f, 0.5f, b / 64.0f * 11.0f));
-            eqMid_.setCoeffs(mpc::dsp::BiquadCoeffs::peak(sr_, 2000.0f, 0.9f, m / 64.0f * 11.7f));
-            eqTreble_.setCoeffs(mpc::dsp::BiquadCoeffs::highShelf(sr_, 5000.0f, 0.5f, t / 64.0f * 10.5f));
         }
         eq_.set(get(kEqLevel), get(kEqFreq), sr_);
         eqR_.set(get(kEqLevel), get(kEqFreq), sr_);
@@ -655,6 +689,39 @@ private:
         s.panDepth = get(kPanDepth) / 127.0f;
         s.panInc = 0.05f * std::exp2(get(kPanRate) / 127.0f * 9.0f) / sr_;
         volume_.setTarget(dbToGain(get(kVolume)));
+
+        // 1.4.4: targets of the gliding voice knobs
+        const float t[gCount] = {s.cutoffOct, s.reso, s.qnorm, s.keyTrack, s.fEnvOct, s.fLfoOct,
+                                 s.lvl[0], s.lvl[1], s.lvl[2], s.pwPos[0], s.pwPos[1], s.pwPos[2], s.fmLvl};
+        for (int i = 0; i < gCount; ++i) s.kn[i] = t[i];
+        voiceGlide_ = 1.0f - std::exp(-(float)kCtrl / (kKnobMs * 0.001f * sr_));
+        fxGlide_ = glideCoef(15.0f, sr_);
+        fxGlide32_ = 1.0f - std::exp(-32.0f / (0.015f * sr_));
+        odA_ = 1.0f - std::exp(-1.0f / (0.03f * sr_));
+        s.distDrive = std::pow(35.0f, std::pow(s.dist, 2.38f));
+    }
+
+    // Start (or reload): the effect knobs begin on their values instead of gliding to them.
+    void snapEffects()
+    {
+        const Settings& s = s_;
+        inG_ = s.mixGain * s.compGain; outG_ = s.outGain; makeup_ = s.distMakeup;
+        panPos_ = s.pan; panDep_ = s.panDepth;
+        for (int i = 0; i < 3; ++i) eqNow_[i] = s.eq[i];
+        eq_.snap(); eqR_.snap(); chorus_.snap(); delay_.snap(); reverb_.snap();
+        updatePan(); panL_ += 32.0f * panDL_; panR_ += 32.0f * panDR_; panDL_ = panDR_ = 0.0f;
+    }
+
+    // Every 32 samples: aim the pan gains at the new position; they get there sample by sample.
+    void updatePan()
+    {
+        const float p = clamp(panPos_ + panDep_ * WavetableSine::lookup(panPhase_), -1.0f, 1.0f);
+        const float ang = (p + 1.0f) * 0.25f * kPi;
+        const float gl = std::cos(ang) * kSqrt2, gr = std::sin(ang) * kSqrt2;
+        panDL_ = std::fabs(gl - panL_) < 1.0e-6f ? 0.0f : (gl - panL_) * (1.0f / 32.0f);
+        panDR_ = std::fabs(gr - panR_) < 1.0e-6f ? 0.0f : (gr - panR_) * (1.0f / 32.0f);
+        if (panDL_ == 0.0f) panL_ = gl;
+        if (panDR_ == 0.0f) panR_ = gr;
     }
 
     // ------------------------------------------------------------------ MIDI
@@ -844,6 +911,9 @@ private:
     void startVoice(Voice& v, int note, int vel, int k, int U, int glideFrom, bool trigger)
     {
         const bool wasActive = v.active;
+        // 1.4.4: all 8 voices busy (long releases): this note takes a voice that still sounds. Its
+        // level moves from the old note to the new one over 3 ms instead of jumping (it clicked).
+        v.xfade = wasActive ? kXfade : 0; v.fromL = v.curL; v.fromR = v.curR;
         v.active = true; v.gate = true; v.sustained = false;
         v.note = note; v.age = ++ageCounter_;
         v.vel = (float)vel / 127.0f;
@@ -876,6 +946,8 @@ private:
             if (s_.fmLvl > 0.0f || s_.fmEnv != 0.0f) v.osc[2].phase = wrapPhase(v.osc[1].phase + 0.125f);
             v.f1.reset(); v.f2.reset();
             for (int o = 0; o < 3; ++o) v.osc[o].lastT = v.osc[o].phase;
+            for (int i = 0; i < gCount; ++i) v.kn[i] = s_.kn[i];   // a new note starts on the knob values
+            v.seenReso = -1.0f;
             v.ctrlFresh = true; v.ramp = false; v.hpX = v.hpY = 0.0f; v.syncDelay = false;
             v.odG = overdrive_.g; v.odC = overdrive_.comp; v.odW = overdrive_.wet; v.odActive = false; v.odFresh = true;
             v.odOs.reset();
@@ -1021,8 +1093,30 @@ private:
                 if (!v.active) continue;
                 renderVoice(v, outL + from, outR + from, n);
             }
+            filterSwitch(outL + from, outR + from, n);
             arpAdvance(n);
             from += n;
+        }
+    }
+
+    // 1.4.4: Filter Type / Slope while notes sound: the voices fade out (3 ms), the filter changes,
+    // they fade back in. A bare switch jumped to another waveform and clicked as loud as the note.
+    void filterSwitch(float* l, float* r, int n)
+    {
+        const bool change = ftNow_ != s_.ftype || slNow_ != s_.slope;
+        if (!change && swG_ >= 1.0f) return;
+        if (change && !anyVoiceSounding(nullptr)) { ftNow_ = s_.ftype; slNow_ = s_.slope; swG_ = 1.0f; return; }
+        const float d = change ? -1.0f / 128.0f : 1.0f / 128.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            swG_ = clamp(swG_ + d, 0.0f, 1.0f);
+            const float g = swG_ * swG_ * (3.0f - 2.0f * swG_);
+            l[i] *= g; r[i] *= g;
+        }
+        if (change && swG_ <= 0.0f)
+        {
+            ftNow_ = s_.ftype; slNow_ = s_.slope;
+            for (Voice& v : voices_) v.f2.reset();   // the second stage held another signal
         }
     }
 
@@ -1050,6 +1144,9 @@ private:
         float oInc[3], oPw[3], oLvl[3], oDc[3];
         for (int o = 0; o < 3; ++o) { oInc[o] = v.osc[o].inc; oPw[o] = v.pw[o]; oLvl[o] = v.lvl[o]; oDc[o] = v.dc[o]; }
         const float oFm = v.fmIndex;
+        const float oIn = v.inGain, oBp = v.bpGain;
+        const bool fresh = v.ctrlFresh;
+        for (int i = 0; i < gCount; ++i) glideTo(v.kn[i], s.kn[i], voiceGlide_);   // 1.4.4: knobs glide, no steps
         const float l1 = v.lfoVal[0], l2 = v.lfoVal[1];
         const float menv = v.mod.level() * v.modVel;
         const float fmEnv = v.fm.tick(kCtrl);
@@ -1062,15 +1159,21 @@ private:
         for (int o = 0; o < 3; ++o)
         {
             const float semis = base + s.semi[o] + l1 * s.lfoSemis[o] + menv * s.envSemis[o] + vib;
-            float inc = 440.0f * std::exp2((semis - 69.0f) * (1.0f / 12.0f)) / sr_;
-            v.osc[o].inc = inc > 0.45f ? 0.45f : inc;
-            v.osc[o].tableLevel = WaveTables::levelFor(v.osc[o].inc);
+            if (semis != v.seenSemis[o])   // 1.4.4: only when the pitch moves
+            {
+                v.seenSemis[o] = semis;
+                const float inc = 440.0f * std::exp2((semis - 69.0f) * (1.0f / 12.0f)) / sr_;
+                v.seenInc[o] = inc > 0.45f ? 0.45f : inc;
+                v.seenLevel[o] = WaveTables::levelFor(v.seenInc[o]);
+            }
+            v.osc[o].inc = v.seenInc[o];
+            v.osc[o].tableLevel = v.seenLevel[o];
             if (s.wave[o] >= kFirstTable && v.osc[o].bright > 0.001f)
             {
                 const float secs = WaveTables::fadeSeconds(s.wave[o] - kFirstTable) * std::exp2((60.0f - v.pitch) / 24.0f);
                 v.osc[o].bright *= std::exp(-(float)kCtrl / (secs * sr_));
             }
-            v.pw[o] = clamp(s.pwPos[o] + l2 * s.pwLfo[o] + menv * s.pwEnv[o], -1.0f, 1.0f);
+            v.pw[o] = clamp(v.kn[gPw0 + o] + l2 * s.pwLfo[o] + menv * s.pwEnv[o], -1.0f, 1.0f);
             // DC of a narrowed pulse (+1 for `duty`, -1 for the rest): taken out of the ring
             // modulator inputs, else the product leaks the other oscillator (+20 dB on Electro Bass).
             {
@@ -1080,12 +1183,12 @@ private:
             }
         }
         {
-            const float l = clamp(s.fmLvl + s.fmEnv * fmEnv, 0.0f, 1.0f);
+            const float l = clamp(v.kn[gFm] + s.fmEnv * fmEnv, 0.0f, 1.0f);
             v.fmIndex = kFmMaxCycles * l * l;
         }
-        v.lvl[0] = clamp(s.lvl[0] + s.l1o1 * l1 + s.l2o1 * l2, 0.0f, 1.0f);
-        v.lvl[1] = clamp(s.lvl[1] + s.l2o2 * l2, 0.0f, 1.0f);
-        v.lvl[2] = clamp(s.lvl[2] + s.ado3 * fmEnv, 0.0f, 1.0f);
+        v.lvl[0] = clamp(v.kn[gLvl0] + s.l1o1 * l1 + s.l2o1 * l2, 0.0f, 1.0f);
+        v.lvl[1] = clamp(v.kn[gLvl1] + s.l2o2 * l2, 0.0f, 1.0f);
+        v.lvl[2] = clamp(v.kn[gLvl2] + s.ado3 * fmEnv, 0.0f, 1.0f);
         if (v.ctrlFresh) { v.ctrlFresh = false; v.ramp = false; }   // a new note starts on its values
         else
         {
@@ -1104,7 +1207,7 @@ private:
             v.ramp = any || v.dFm != 0.0f;
         }
 
-        float oct = s.cutoffOct + menv * s.fEnvOct + l2 * s.fLfoOct + s.keyTrack * (v.pitch - 60.0f) / 12.0f
+        float oct = v.kn[gCut] + menv * v.kn[gFEnv] + l2 * v.kn[gFLfo] + v.kn[gKey] * (v.pitch - 60.0f) / 12.0f
                   + wheel * (s.mwFiltOct + l2 * s.mwFLfoOct) + at * s.atFiltOct + s.fVelOct * v.vel;
         oct = clamp(oct, 0.0f, 10.2f);
         const float hz = 20.0f * std::exp2(oct);
@@ -1112,40 +1215,53 @@ private:
         // 24 dB = Butterworth pair at zero resonance; BOTH stages then sharpen together, which
         // gives the wide resonant bump measured on the X-Station (white-noise and saw tests,
         // 2026-11-30: harmonics a fifth below the peak already lifted ~+11 dB at resonance 100).
-        const float rc = std::pow(s.reso, 0.75f);
-        float k1, k2 = 2.0f;
-        if (s.slope == 1)
+        const float reso = v.kn[gReso], qn = v.kn[gQn];
+        const bool move = reso != v.seenReso || qn != v.seenQn || slNow_ != v.seenSlope || ftNow_ != v.seenType;
+        if (move)
         {
-            const float r = std::pow(s.reso, kReso24Curve);
-            k1 = 1.848f * std::pow(10.0f, -kReso24A1 * r);
-            k2 = 0.765f * std::pow(10.0f, -kReso24A2 * r);
+            v.seenReso = reso; v.seenQn = qn; v.seenSlope = slNow_; v.seenType = ftNow_;
+            v.k2 = 2.0f;
+            if (slNow_ == 1)
+            {
+                const float r = std::pow(reso, kReso24Curve);
+                v.k1 = 1.848f * std::pow(10.0f, -kReso24A1 * r);
+                v.k2 = 0.765f * std::pow(10.0f, -kReso24A2 * r);
+            }
+            else v.k1 = 1.414f - (1.414f + 0.12f) * std::pow(reso, 0.75f);
         }
-        else              { k1 = 1.414f - (1.414f + 0.12f) * rc; }
+        const float k1 = v.k1, k2 = v.k2;
         v.f1.set(hz, k1);
-        if (s.slope == 1) v.f2.set(hz, k2);
+        if (slNow_ == 1) v.f2.set(hz, k2);
+        v.dIn = v.dBp = 0.0f;
+        if (!move) return;
         // Band pass: scale by 1/Q so the peak sits at unity gain, like the other modes.
-        v.bpGain = s.ftype == 1 ? std::fmax(k1, 0.08f) * (s.slope == 1 ? std::fmax(k2, 0.08f) : 1.0f) : 1.0f;
+        v.bpGain = ftNow_ == 1 ? std::fmax(k1, 0.08f) * (slNow_ == 1 ? std::fmax(k2, 0.08f) : 1.0f) : 1.0f;
         // Q normalise: pull the level down as resonance rises (classic ladder feel). Measured on
         // the X-Station at resonance 100: pass band -3.5 dB at Q Normalise 64, -11.5 dB at 127.
-        v.inGain = std::pow(10.0f, -kQNormDb * s.reso * std::pow(s.qnorm, 1.72f) / 20.0f);
+        v.inGain = std::pow(10.0f, -kQNormDb * reso * std::pow(qn, 1.72f) / 20.0f);
+        if (!fresh)   // 1.4.4: both gains also slide over the 16 samples
+        {
+            v.dIn = (v.inGain - oIn) * (1.0f / (float)kCtrl); v.inGain = oIn;
+            v.dBp = (v.bpGain - oBp) * (1.0f / (float)kCtrl); v.bpGain = oBp;
+        }
     }
 
     void renderVoice(Voice& v, float* outL, float* outR, int n)
     {
         const Settings& s = s_;
         const WaveTables& tables = WaveTables::instance();
-        const bool fmOn = s.fmLvl > 0.0f || s.fmEnv != 0.0f;
+        const bool fmOn = s.fmLvl > 0.0f || s.fmEnv != 0.0f || v.kn[gFm] > 0.0f;
         // 1.4.3: Ring and Noise run while their knob is up OR their smoothed level is still
         // fading out; once a faded level is tiny it snaps to 0 and the path stops (at zero the
         // sound is exactly what it was before 1.4.3).
         const bool ringOn = s.ring > 0.0f || v.ringG > 0.0f;
         const bool noise = s.noise > 0.0f || v.noiseG > 0.0f;
-        const bool need0 = s.lvl[0] > 0.0f || s.l1o1 != 0.0f || s.l2o1 != 0.0f || ringOn || s.sync;
-        const bool need1 = s.lvl[1] > 0.0f || s.l2o2 != 0.0f || ringOn || fmOn;
-        const bool need2 = s.lvl[2] > 0.0f || s.ado3 != 0.0f;
+        const bool need0 = s.lvl[0] > 0.0f || v.kn[gLvl0] > 0.0f || s.l1o1 != 0.0f || s.l2o1 != 0.0f || ringOn || s.sync;
+        const bool need1 = s.lvl[1] > 0.0f || v.kn[gLvl1] > 0.0f || s.l2o2 != 0.0f || ringOn || fmOn;
+        const bool need2 = s.lvl[2] > 0.0f || v.kn[gLvl2] > 0.0f || s.ado3 != 0.0f;
         const float lvlA = lvlA_;
-        const int mode = clamp(s.ftype, 0, 2);
-        const bool two = s.slope == 1;
+        const int mode = clamp(ftNow_, 0, 2);
+        const bool two = slNow_ == 1;
         constexpr float kVoiceGain = 0.28f;
 
         for (int i = 0; i < n; ++i)
@@ -1220,6 +1336,7 @@ private:
                 const float y0 = mix - v.hpX + hpR_ * v.hpY;
                 v.hpX = mix; v.hpY = flushDenormal(y0); mix = y0;
             }
+            v.inGain += v.dIn; v.bpGain += v.dBp;
             mix *= v.inGain;
             if (overdrive_.on || v.odActive)
             {
@@ -1246,10 +1363,22 @@ private:
             if (two) y = v.f2.process(y, mode);
             y *= v.bpGain;
 
-            const float out = y * v.amp.process() * v.ampVel * kVoiceGain;
+            const float env = v.amp.process();
+            if (v.xfade > 0)
+            {
+                const float q = 1.0f - (float)v.xfade * (1.0f / (float)kXfade), w = q * q * (3.0f - 2.0f * q);
+                const float e = env * v.ampVel;
+                --v.xfade;
+                v.curL = v.fromL + w * (e * v.gL - v.fromL); v.curR = v.fromR + w * (e * v.gR - v.fromR);
+                outL[i] += y * kVoiceGain * v.curL;
+                outR[i] += y * kVoiceGain * v.curR;
+                continue;
+            }
+            const float out = y * env * v.ampVel * kVoiceGain;
             outL[i] += out * v.gL;
             outR[i] += out * v.gR;
         }
+        if (v.xfade <= 0) { const float e = v.amp.level() * v.ampVel; v.curL = e * v.gL; v.curR = e * v.gR; }
         if (!v.amp.isActive()) { v.active = false; v.gate = false; v.sustained = false; }
     }
 
@@ -1267,23 +1396,35 @@ private:
         // The drive is referred to one voice at full level (kDistRef), so chords and several
         // oscillators drive it harder, like the hardware. 4x oversampled; the knob is
         // smoothed and its first steps fade the effect in.
-        const float driveTarget = std::pow(35.0f, std::pow(s.dist, 2.38f));
+        const float driveTarget = s.distDrive;
         const float wetTarget = clamp(s.dist * 10.0f, 0.0f, 1.0f);
-        const float makeup = s.distMakeup;
-        const float knobA = 1.0f - std::exp(-1.0f / (0.03f * sr_));   // 30 ms knob smoothing
-        float gl = 1.0f, gr = 1.0f;
+        const float knobA = odA_;   // 30 ms knob smoothing
+        const float inTarget = s.mixGain * s.compGain;
         for (int i = 0; i < ctx.numFrames; ++i)
         {
-            if ((i & 31) == 0)
+            // 1.4.4: Mix Level, Comp Gain, Out Level, Pan, EQ and the sends glide (15 ms) instead of
+            // jumping once per block; auto-pan moves sample by sample. Counted across blocks.
+            if ((fxCtr_++ & 31) == 0)
             {
                 panPhase_ += s.panInc * 32.0f; if (panPhase_ >= 1.0f) panPhase_ -= 1.0f;
-                const float p = clamp(s.pan + s.panDepth * WavetableSine::lookup(panPhase_), -1.0f, 1.0f);
-                const float ang = (p + 1.0f) * 0.25f * kPi;
-                gl = std::cos(ang) * kSqrt2; gr = std::sin(ang) * kSqrt2;
+                const bool moving = panPos_ != s.pan || panDep_ != s.panDepth || panDep_ != 0.0f || panDL_ != 0.0f || panDR_ != 0.0f;
+                glideTo(panPos_, s.pan, fxGlide32_); glideTo(panDep_, s.panDepth, fxGlide32_);
+                if (moving) updatePan();
+                for (int e = 0; e < 3; ++e)
+                {
+                    if (glideTo(eqNow_[e], s.eq[e], fxGlide32_) == eqSet_[e]) continue;
+                    eqSet_[e] = eqNow_[e];
+                    if (e == 0)      eqBass_.setCoeffs(mpc::dsp::BiquadCoeffs::lowShelf(sr_, 200.0f, 0.5f, eqNow_[0] / 64.0f * 11.0f));
+                    else if (e == 1) eqMid_.setCoeffs(mpc::dsp::BiquadCoeffs::peak(sr_, 2000.0f, 0.9f, eqNow_[1] / 64.0f * 11.7f));
+                    else             eqTreble_.setCoeffs(mpc::dsp::BiquadCoeffs::highShelf(sr_, 5000.0f, 0.5f, eqNow_[2] / 64.0f * 10.5f));
+                }
             }
+            panL_ += panDL_; panR_ += panDR_;
+            glideTo(inG_, inTarget, fxGlide_); glideTo(outG_, s.outGain, fxGlide_);
+            const float gl = panL_, gr = panR_;
             // X-Station effects order: compressor -> distortion -> output level -> EQ.
-            float l = L[i] * s.mixGain * s.compGain, r = (R ? R[i] : L[i]) * s.mixGain * s.compGain;
-            if (s.compSquash)
+            float l = L[i] * inG_, r = (R ? R[i] : L[i]) * inG_;
+            if (s.compSquash || compG_ != 1.0f)   // 1.4.4: switched off, its gain slides back to 1
             {
                 // 3:1 above and below the reference level of one full voice (kCompRef), with the
                 // measured output offset at that level; RMS follower 10 ms up / 150 ms down.
@@ -1294,7 +1435,8 @@ private:
                 // Below 12 dB under the reference the gain stops rising: silence between notes and
                 // quiet tails are not pumped up (that made a burst at the next note's start).
                 const float gDb = s.compOffsetDb + (2.0f / 3.0f) * clamp(kCompRefDb - inDb, -40.0f, 12.0f);
-                compG_ += 0.002f * (fastExp2(gDb * 0.16609640f) - compG_);
+                if (s.compSquash) compG_ += 0.002f * (fastExp2(gDb * 0.16609640f) - compG_);
+                else glideTo(compG_, 1.0f, 0.002f);
                 l *= compG_; r *= compG_;
             }
             if (s.dist > 0.0f || distActive_)
@@ -1303,18 +1445,19 @@ private:
                 {
                     distActive_ = true;
                     distOsL_.prime(l * (1.0f / kDistRef)); distOsR_.prime(r * (1.0f / kDistRef));
-                    distDrive_ = driveTarget; distWet_ = 0.0f;
+                    distDrive_ = driveTarget; distWet_ = 0.0f; makeup_ = s.distMakeup;
                 }
                 distDrive_ += knobA * (driveTarget - distDrive_);
                 distWet_ += knobA * (wetTarget - distWet_);
-                const float d = distDrive_, w = distWet_, m = makeup;
+                glideTo(makeup_, s.distMakeup, fxGlide_);
+                const float d = distDrive_, w = distWet_, m = makeup_;
                 const auto shape = [d, w, m](float u) { return u + w * (m * fastTanh(d * u) - u); };
                 l = kDistRef * distOsL_.process(l * (1.0f / kDistRef), shape);
                 r = kDistRef * distOsR_.process(r * (1.0f / kDistRef), shape);
                 if (s.dist <= 0.0f && distWet_ < 1e-4f) distActive_ = false;   // faded out
             }
-            l *= s.outGain; r *= s.outGain;
-            if (s.eq3) { eqBass_.process(l, r); eqMid_.process(l, r); eqTreble_.process(l, r); }
+            l *= outG_; r *= outG_;
+            if (s.eq3 || eqNow_[0] != 0.0f || eqNow_[1] != 0.0f || eqNow_[2] != 0.0f) { eqBass_.process(l, r); eqMid_.process(l, r); eqTreble_.process(l, r); }
             l = eq_.process(l) * gl;
             r = eqR_.process(r) * gr;
             if (chorus_.active()) chorus_.process(l, r);
@@ -1414,6 +1557,17 @@ private:
     float odA_ = 0.001f;   // overdrive knob smoothing
     float lvlA_ = 0.001f;  // 1.4.3: Ring / Noise Level knob smoothing
     Smoother volume_;
+    // 1.4.4: parameter-change counter, and effect knobs that glide (current values)
+    std::atomic<uint32_t> paramGen_{1};
+    uint32_t seenGen_ = 0;
+    double seenBpm_ = -1.0;
+    bool fresh_ = true;
+    unsigned fxCtr_ = 0;
+    int ftNow_ = 0, slNow_ = 1; float swG_ = 1.0f;   // filter type / slope in use, fade around a change
+    float voiceGlide_ = 0.02f, fxGlide_ = 0.001f, fxGlide32_ = 0.05f;
+    float inG_ = 1.0f, outG_ = 1.0f, makeup_ = 1.0f, panPos_ = 0.0f, panDep_ = 0.0f;
+    float panL_ = 1.0f, panR_ = 1.0f, panDL_ = 0.0f, panDR_ = 0.0f;
+    float eqNow_[3] = {0, 0, 0}, eqSet_[3] = {1e9f, 1e9f, 1e9f};
     float sr_ = 44100.0f, panPhase_ = 0.0f, globalLfoPhase_[2] = {0.0f, 0.0f};
     Oversampler4x distOsL_, distOsR_;                         // 4x oversampling for the distortion
     float distDrive_ = 1.0f, distWet_ = 0.0f;                     // smoothed distortion knob
